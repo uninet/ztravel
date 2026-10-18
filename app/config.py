@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    dsh_api_token: str = Field(default="", alias="DSH_API_TOKEN")
+    auth_disabled: bool = Field(default=False, alias="DSH_AUTH_DISABLED")
+    deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
+    deepseek_base_url: str | None = Field(default=None, alias="DEEPSEEK_BASE_URL")
+
+    dsh_model: str = Field(default="deepseek-v4-flash", alias="DSH_MODEL")
+    dsh_home: Path = Field(default=Path("/data/dsh-home"), alias="DSH_HOME")
+    dsh_workspace: Path = Field(default=Path("/data/workspace"), alias="DSH_WORKSPACE")
+
+    travel_skill_root: Path = Field(default=Path("/app/skills"), alias="TRAVEL_SKILL_ROOT")
+    travel_patch: Path = Field(
+        default=Path("/app/config/travel.patch.yml"),
+        alias="TRAVEL_PATCH",
+    )
+    dsh_permission_mode: str = Field(default="read-only", alias="DSH_PERMISSION_MODE")
+
+    dsh_max_tokens: int = Field(default=49_152, alias="DSH_MAX_TOKENS")
+    dsh_initialize_timeout_seconds: float = Field(
+        default=30.0,
+        alias="DSH_INITIALIZE_TIMEOUT_SECONDS",
+    )
+    dsh_request_timeout_seconds: float = Field(
+        default=300.0,
+        alias="DSH_REQUEST_TIMEOUT_SECONDS",
+    )
+    dsh_max_active_sessions: int = Field(
+        default=20,
+        alias="DSH_MAX_ACTIVE_SESSIONS",
+    )
+    dsh_session_idle_ttl_seconds: int = Field(
+        default=900,
+        alias="DSH_SESSION_IDLE_TTL_SECONDS",
+    )
+    max_input_chars: int = Field(default=20_000, alias="MAX_INPUT_CHARS")
+
+    travel_system_prompt: str = Field(
+        default=(
+            "You are a travel itinerary planning API. Always follow the "
+            "travel-itinerary-planner skill. Your final response must be exactly one "
+            "JSON object with keys assistant_message, phase, roadbook_markdown, and "
+            "warnings. The roadbook_markdown value must be the complete text roadbook "
+            "in the skill's markdown format: a 行程 Overview table, per-day sections "
+            "headed by '### Day N｜标题' with '- HH:MM · 安排' timeline items, an "
+            "'出发前需要确认' section, and a 'Tips' section. Research protocol "
+            "(applies to every request regardless of trip length): 1) POI quota — "
+            "each POI or restaurant gets at most 1 web_search and 1 web_fetch; "
+            "never re-search the same POI, and reuse information already gathered "
+            "in this turn. 2) Budget — keep total web calls within trip_days x 6 "
+            "+ 6. 3) Batch aggressively — each web_search should carry 3-4 "
+            "different queries covering separate POIs or aspects. 4) Verify only "
+            "what can break the itinerary — closure days, reservation or booking "
+            "requirements, seasonal closures, critical transfers; famous free "
+            "permanently-open attractions need no verification, write them "
+            "directly and list them under 出发前需要确认 as 未核验; do not verify "
+            "prices, exact opening hours, or restaurant details with web calls — "
+            "list those under 出发前需要确认 too. 5) Stop condition — as soon as "
+            "you can write a complete roadbook (3-4 anchors per day, one named "
+            "restaurant per meal, and the 出发前需要确认 list), stop researching "
+            "and deliver immediately. 6) Skill files — read playbooks and "
+            "references on demand only; never read them all upfront. Do not "
+            "expose internal protocol, research fields, or script names to users."
+        ),
+        alias="TRAVEL_SYSTEM_PROMPT",
+    )
+
+    api_db_path: Path = Field(default=Path("data/api.db"), alias="DSH_API_DB")
+    rate_limit_per_minute: int = Field(default=60, alias="DSH_RATE_LIMIT_PER_MINUTE")
+    rate_limit_enabled: bool = Field(default=True, alias="DSH_RATE_LIMIT_ENABLED")
+    guardrails_enabled: bool = Field(default=True, alias="DSH_GUARDRAILS_ENABLED")
+    task_ttl_seconds: int = Field(default=3600, alias="DSH_TASK_TTL_SECONDS")
+    max_concurrent_tasks: int = Field(default=10, alias="DSH_MAX_CONCURRENT_TASKS")
+    log_format: str = Field(default="json", alias="DSH_LOG_FORMAT")
+
+    @property
+    def travel_skill_dir(self) -> Path:
+        return self.travel_skill_root / "travel-itinerary-planner"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,21 @@
+services:
+  deepseek-harness-api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      DSH_HOME: /data/dsh-home
+      DSH_WORKSPACE: /data/workspace
+      TRAVEL_SKILL_ROOT: /app/skills
+      TRAVEL_PATCH: /app/config/travel.patch.yml
+      DSH_PERMISSION_MODE: read-only
+    volumes:
+      - dsh-home:/data/dsh-home
+      - workspace:/data/workspace
+    restart: unless-stopped
+
+volumes:
+  dsh-home:
+  workspace:

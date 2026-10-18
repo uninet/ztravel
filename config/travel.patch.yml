@@ -1,0 +1,43 @@
+# Travel planner profile: allow read-only file access and web research, while
+# disabling all command execution, background jobs, and subagent delegation.
+- id: tool-fs
+  config:
+    read: true
+    readImage: false
+    write: false
+    edit: false
+
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+- id: tool-subagent
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-ralph
+  disabled: true
+
+- id: tool-workflow
+  disabled: true
+
+- id: skill-filesystem
+  config:
+    providerName: travel-skills
+    includeDefaultRoots: false
+    customSkillDirs:
+      - !!js process.env.DSH_SKILL_ROOT ?? '/app/skills'
+    watch: false
+
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are a travel itinerary planning API. Always follow the travel-itinerary-planner skill.'
+    personaSuffix: 'Current workspace is {{cwd}}.'

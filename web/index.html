@@ -1,0 +1,1069 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeepSeek Harness 体验</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7fb;
+      --panel: #ffffff;
+      --text: #172033;
+      --muted: #647084;
+      --line: #e4e8ef;
+      --brand: #2563eb;
+      --brand-2: #1d4ed8;
+      --user: #2563eb;
+      --ok: #16a34a;
+      --warn: #b45309;
+      --err: #dc2626;
+      --shadow: 0 10px 30px rgba(15, 23, 42, .08);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .app {
+      min-height: 100%;
+      display: grid;
+      grid-template-rows: auto auto 1fr auto;
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 18px 16px 16px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .brand h1 { margin: 0; font-size: 20px; }
+    .brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+    .clear-btn {
+      border: 1px solid var(--line);
+      background: white;
+      color: var(--muted);
+      border-radius: 10px;
+      padding: 8px 12px;
+      cursor: pointer;
+    }
+    .clear-btn:hover { color: var(--text); border-color: #c8d0dd; }
+
+    .setup {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .fields {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      gap: 10px;
+    }
+    label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px; }
+    input {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      font-size: 14px;
+      background: #fafbfc;
+    }
+    input:focus { outline: 2px solid rgba(37, 99, 235, .18); border-color: var(--brand); }
+
+    .chat {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      min-height: 340px;
+    }
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .messages:empty::after {
+      content: "选择模式后发送一条消息开始体验";
+      color: var(--muted);
+      text-align: center;
+      margin: auto;
+      font-size: 14px;
+    }
+
+    .msg { max-width: 86%; border-radius: 14px; padding: 10px 12px; font-size: 14px; line-height: 1.6; }
+    .msg.user { align-self: flex-end; background: var(--user); color: white; border-bottom-right-radius: 5px; }
+    .msg.assistant { align-self: flex-start; background: #f3f4f6; border-bottom-left-radius: 5px; }
+    .msg.assistant.error { background: #fee2e2; color: #991b1b; }
+
+    .meta {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .msg.user .meta { color: rgba(255,255,255,.82); }
+    .phase {
+      background: #dbeafe;
+      color: #1e40af;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 650;
+    }
+    .markdown { white-space: normal; }
+    .markdown h3, .markdown h4 { margin: 10px 0 6px; }
+    .markdown p { margin: 6px 0; }
+    .markdown ul { margin: 6px 0 6px 18px; padding: 0; }
+    .markdown li { margin: 3px 0; }
+    .markdown code { background: #e5e7eb; padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+    .roadbook {
+      margin-top: 10px;
+      border-top: 1px dashed var(--line);
+      padding-top: 8px;
+    }
+    .roadbook-title { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 8px 0; }
+    th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f9fafb; }
+    details { margin-top: 8px; font-size: 13px; }
+    summary { cursor: pointer; color: var(--muted); }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px;
+      border-radius: 8px;
+      overflow: auto;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+
+    .loading {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .spinner {
+      width: 17px;
+      height: 17px;
+      border: 2px solid #dbeafe;
+      border-top-color: var(--brand);
+      border-radius: 50%;
+      animation: spinner-rotate 1s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spinner-rotate { to { transform: rotate(360deg); } }
+    .warnings {
+      margin-top: 8px;
+      border-left: 3px solid var(--warn);
+      background: #fffbeb;
+      color: var(--warn);
+      padding: 7px 9px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .process {
+      margin-top: 10px;
+      border-top: 1px dashed var(--line);
+      padding-top: 8px;
+      font-size: 13px;
+    }
+    .process summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-weight: 650;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      user-select: none;
+    }
+    .process summary::-webkit-details-marker { display: none; }
+    .process summary::before { content: '▸'; transition: transform .15s ease; }
+    .process[open] summary::before { transform: rotate(90deg); }
+    .process-title { font-size: 12px; font-weight: 650; color: var(--muted); }
+    .process-steps {
+      display: none;
+      list-style: none;
+      margin: 8px 0 0 14px;
+      padding: 0;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .process[open] .process-steps { display: flex; }
+    .process-steps li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--muted); }
+    .process-steps li .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #cbd5e1;
+      flex-shrink: 0;
+      margin-top: 5px;
+    }
+    .process-steps li.done .dot { background: var(--ok); }
+    .process-steps li.active { color: var(--text); }
+    .process-steps li.active .dot {
+      width: 9px;
+      height: 9px;
+      border: 2px solid #dbeafe;
+      border-top-color: var(--brand);
+      border-radius: 50%;
+      animation: spinner-rotate 1s linear infinite;
+      flex-shrink: 0;
+      margin-top: 4px;
+      background: transparent;
+    }
+    .process-steps li .detail { color: var(--muted); font-size: 12px; }
+
+    .composer {
+      border-top: 1px solid var(--line);
+      background: white;
+      padding: 10px;
+    }
+    .input-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
+    textarea {
+      min-height: 52px;
+      max-height: 160px;
+      resize: vertical;
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px;
+      font-size: 14px;
+      line-height: 1.5;
+      font-family: inherit;
+      background: #fafbfc;
+    }
+    textarea:focus { outline: 2px solid rgba(37, 99, 235, .18); border-color: var(--brand); }
+    .send {
+      border: 0;
+      border-radius: 12px;
+      padding: 12px 18px;
+      background: var(--brand);
+      color: white;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 650;
+    }
+    .send:disabled { background: #9ca3af; cursor: not-allowed; }
+    .hint { margin-top: 7px; font-size: 12px; color: var(--muted); }
+    .header-actions { display: flex; gap: 8px; }
+    .history {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .history.hidden { display: none; }
+    .history-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .history-head h2 { margin: 0; font-size: 16px; }
+    .history-tabs { display: flex; gap: 8px; }
+    .tab-btn {
+      border: 1px solid var(--line);
+      background: white;
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 6px 11px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab-btn.active { color: var(--brand); border-color: var(--brand); background: #eff6ff; font-weight: 650; }
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: min(48vh, 360px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      touch-action: pan-y;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      padding-right: 4px;
+    }
+    .history-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fafbfc;
+      padding: 9px 10px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .history-item:hover { border-color: var(--brand); background: #f8fbff; }
+    .history-main { flex: 1; min-width: 0; }
+    .history-delete {
+      border: 1px solid var(--line);
+      background: white;
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .history-delete:hover { color: var(--err); border-color: var(--err); background: #fef2f2; }
+    .history-title { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-meta { color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(15,23,42,.45);
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      z-index: 50;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      touch-action: pan-y;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+    }
+    .modal.hidden { display: none; }
+    .modal-card {
+      width: min(860px, 100%);
+      min-height: min(560px, 90vh);
+      background: white;
+      border-radius: 16px;
+      box-shadow: 0 20px 60px rgba(15,23,42,.22);
+      display: flex;
+      flex-direction: column;
+      margin: auto;
+    }
+    .modal-head {
+      padding: 13px 15px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: center;
+    }
+    .modal-head h3 { margin: 0; font-size: 16px; }
+    .modal-body {
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      scrollbar-width: thin;
+    }
+    .turn {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .turn-head {
+      padding: 8px 11px;
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 12px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .turn-body {
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 14px;
+      overflow-x: auto;
+    }
+    .turn table {
+      min-width: min(680px, 100%);
+      table-layout: fixed;
+    }
+    .bubble-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+    .bubble { padding: 10px 11px; border-radius: 10px; }
+    .bubble.user { background: #eff6ff; color: #1e3a8a; }
+    .bubble.assistant { background: #f3f4f6; }
+    .empty { color: var(--muted); text-align: center; font-size: 13px; padding: 20px 0; }
+
+    @media (max-width: 640px) {
+      .fields { grid-template-columns: 1fr; }
+      .msg { max-width: 95%; }
+      .app { padding: 12px 10px; }
+      .modal { padding: 10px; }
+      .modal-card { min-height: min(640px, 94vh); }
+      .history-list { max-height: min(55vh, 420px); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <h1>DeepSeek Harness 体验</h1>
+        <p>旅行攻略规划</p>
+      </div>
+      <div class="header-actions">
+        <button class="clear-btn" id="historyBtn">历史</button>
+        <button class="clear-btn" id="clearBtn">新会话</button>
+      </div>
+    </header>
+
+    <section class="setup">
+      <div class="fields">
+        <div>
+          <label for="baseUrl">API 地址</label>
+          <input id="baseUrl" placeholder="http://127.0.0.1:8000" />
+        </div>
+        <div id="tokenField">
+          <label for="token">DSH_API_TOKEN</label>
+          <input id="token" type="password" placeholder="粘贴 .env 里的 DSH_API_TOKEN" />
+        </div>
+      </div>
+    </section>
+
+    <section class="history hidden" id="historyPanel">
+      <div class="history-head">
+        <h2>历史会话</h2>
+        <div class="history-tabs">
+          <button class="tab-btn active" type="button">旅行攻略</button>
+          <button class="tab-btn" id="historyRefresh" type="button">刷新</button>
+        </div>
+      </div>
+      <div class="history-list" id="historyList"></div>
+    </section>
+
+    <main class="chat">
+      <div class="messages" id="messages"></div>
+      <div class="composer">
+        <div class="input-row">
+          <textarea id="message" placeholder="例如：我想去京都玩 3 天，喜欢美食和散步路线"></textarea>
+          <button class="send" id="sendBtn">发送</button>
+        </div>
+        <div class="hint">旅行攻略会保持多轮上下文。</div>
+      </div>
+    </main>
+  </div>
+
+  <div class="modal hidden" id="historyModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="historyModalTitle">历史对话</h3>
+        <div class="header-actions">
+          <button class="clear-btn" id="continueHistoryBtn">继续此会话</button>
+          <button class="clear-btn" id="closeHistoryBtn">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body" id="historyTurns"></div>
+    </div>
+  </div>
+
+  <script>
+    const els = {
+      baseUrl: document.getElementById('baseUrl'),
+      token: document.getElementById('token'),
+      tokenField: document.getElementById('tokenField'),
+      clearBtn: document.getElementById('clearBtn'),
+      messages: document.getElementById('messages'),
+      message: document.getElementById('message'),
+      sendBtn: document.getElementById('sendBtn'),
+      historyBtn: document.getElementById('historyBtn'),
+      historyPanel: document.getElementById('historyPanel'),
+      historyList: document.getElementById('historyList'),
+      historyRefresh: document.getElementById('historyRefresh'),
+      historyModal: document.getElementById('historyModal'),
+      historyModalTitle: document.getElementById('historyModalTitle'),
+      historyTurns: document.getElementById('historyTurns'),
+      closeHistoryBtn: document.getElementById('closeHistoryBtn'),
+      continueHistoryBtn: document.getElementById('continueHistoryBtn'),
+    };
+
+    const mode = 'travel';
+    let authRequired = true;
+    let pending = false;
+    let sessionId = localStorage.getItem('dsh_session_travel');
+    const historyNamespace = 'travel';
+    let selectedHistoryId = null;
+    const streamEndpoint = '/v1/travel-itinerary/turns/stream';
+
+    els.baseUrl.value = localStorage.getItem('dsh_base_url') ||
+      (location.protocol.startsWith('http') ? location.origin : 'http://127.0.0.1:8000');
+    els.token.value = localStorage.getItem('dsh_api_token') || '';
+
+    function saveConfig() {
+      localStorage.setItem('dsh_base_url', normalizeBase(els.baseUrl.value));
+      localStorage.setItem('dsh_api_token', els.token.value.trim());
+    }
+
+    async function refreshAuthMode() {
+      try {
+        const response = await fetch(normalizeBase(els.baseUrl.value) + '/authz');
+        if (!response.ok) throw new Error('failed');
+        const data = await response.json();
+        authRequired = Boolean(data.auth_required);
+      } catch {
+        authRequired = true;
+      }
+      els.tokenField.style.display = authRequired ? '' : 'none';
+    }
+
+    function normalizeBase(value) {
+      return (value || '').trim().replace(/\/+$/, '');
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+    }
+
+    function inlineMarkdown(value) {
+      return value
+        .replaceAll(/`([^`]+)`/g, '<code>$1</code>')
+        .replaceAll(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    }
+
+    function renderMarkdown(value) {
+      const lines = escapeHtml(value).split(/\r?\n/);
+      const blocks = [];
+      let bullets = [];
+      let table = [];
+
+      const flushBullets = () => {
+        if (bullets.length) {
+          blocks.push(`<ul>${bullets.map(item => `<li>${item}</li>`).join('')}</ul>`);
+          bullets = [];
+        }
+      };
+      const flushTable = () => {
+        if (table.length) {
+          const rows = table.filter(line => !/^<p>\s*\|?[\s:|-]+\|?\s*<\/p>$/.test(line));
+          const cells = rows.map(line => line
+            .replace(/^<p>\s*\|/, '')
+            .replace(/\|\s*<\/p>$/, '')
+            .split('|')
+            .map(cell => cell.trim())
+          );
+          if (cells.length) {
+            const [head, ...body] = cells;
+            blocks.push(`
+              <table>
+                <thead><tr>${head.map(cell => `<th>${cell}</th>`).join('')}</tr></thead>
+                <tbody>${body.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody>
+              </table>
+            `);
+          }
+          table = [];
+        }
+      };
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (line.startsWith('|')) {
+          flushBullets();
+          table.push(`<p>${line}</p>`);
+          continue;
+        }
+        flushTable();
+
+        if (!line) { flushBullets(); continue; }
+
+        const heading = line.match(/^(#{1,4})\s+(.+)$/);
+        if (heading) {
+          flushBullets();
+          const level = Math.min(heading[1].length + 2, 5);
+          blocks.push(`<h${level}>${inlineMarkdown(heading[2])}</h${level}>`);
+          continue;
+        }
+
+        const bullet = line.match(/^[-*]\s+(.+)$/);
+        if (bullet) { bullets.push(inlineMarkdown(bullet[1])); continue; }
+
+        flushBullets();
+        blocks.push(`<p>${inlineMarkdown(line)}</p>`);
+      }
+      flushBullets();
+      flushTable();
+      return blocks.join('');
+    }
+
+    function metaHtml(kind, payload) {
+      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      let items = [kind === 'user' ? '你' : '助手', time];
+      if (payload?.phase) items.push(`<span class="phase">${escapeHtml(payload.phase)}</span>`);
+      return `<div class="meta">${items.join('<span>·</span>')}</div>`;
+    }
+
+    function structuredRoadbookHtml(rb) {
+      let html = '';
+      if (rb.overview?.length) {
+        html += `<table><thead><tr><th>日期</th><th>城市 / 区域</th><th>今日安排</th></tr></thead><tbody>`;
+        for (const row of rb.overview) {
+          html += `<tr><td>${escapeHtml(row.day || '')}</td><td>${escapeHtml(row.region || '')}</td><td>${escapeHtml(row.summary || '')}</td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+      for (const day of rb.days || []) {
+        html += `<h4>${escapeHtml(day.day || '')}${day.title ? '｜' + escapeHtml(day.title) : ''}</h4><ul>`;
+        for (const item of day.items || []) {
+          html += `<li>${item.time ? escapeHtml(item.time) + ' · ' : ''}${escapeHtml(item.text || '')}</li>`;
+        }
+        html += `</ul>`;
+      }
+      if (rb.confirmations?.length) {
+        html += `<h4>出发前需要确认</h4><ul>${rb.confirmations.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ul>`;
+      }
+      if (rb.tips?.length) {
+        html += `<h4>Tips</h4><ul>${rb.tips.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ul>`;
+      }
+      return html;
+    }
+
+    function roadbookHtml(payload) {
+      if (payload.roadbook) {
+        return `<div class="roadbook-title">文字路书</div>${structuredRoadbookHtml(payload.roadbook)}`;
+      }
+      if (payload.roadbook_markdown) {
+        return `<div class="roadbook-title">文字路书</div><div class="markdown">${renderMarkdown(payload.roadbook_markdown)}</div>`;
+      }
+      return '';
+    }
+
+    function appendMessage(kind, text, payload = {}) {
+      const div = document.createElement('div');
+      div.className = `msg ${kind}`;
+      let body = `<div class="markdown">${renderMarkdown(text)}</div>`;
+
+      if (payload.roadbook || payload.roadbook_markdown) {
+        body += `<div class="roadbook">${roadbookHtml(payload)}</div>`;
+      }
+
+      if (payload.warnings?.length) {
+        body += `<div class="warnings">${payload.warnings.map(escapeHtml).join('<br>')}</div>`;
+      }
+
+      div.innerHTML = metaHtml(kind, payload) + body;
+      els.messages.appendChild(div);
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    function setError(text) {
+      appendMessage('assistant error', text);
+    }
+
+    function appendAssistantPlaceholder() {
+      const div = document.createElement('div');
+      div.className = 'msg assistant';
+      const loadingText = mode === 'travel'
+        ? '正在规划行程，请耐心等待…'
+        : '正在生成回复，请稍候…';
+      div.innerHTML = `
+        <div class="meta">
+          <span>助手</span><span>·</span><span class="status"></span>
+        </div>
+        <div class="loading">
+          <div class="spinner"></div>
+          <span class="loading-text">${escapeHtml(loadingText)}</span>
+        </div>
+        <details class="process" open>
+          <summary><span class="process-title"></span></summary>
+          <ul class="process-steps"></ul>
+        </details>
+        <div class="markdown" hidden></div>
+      `;
+      const status = div.querySelector('.status');
+      status.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      els.messages.appendChild(div);
+      els.messages.scrollTop = els.messages.scrollHeight;
+      return { div, status };
+    }
+
+    function updateAssistantMessage(item, text, payload = {}) {
+      const markdown = item.div.querySelector('.markdown');
+      const loading = item.div.querySelector('.loading');
+      const processPanelEl = item.div.querySelector('.process');
+      if (loading) loading.remove();
+      if (processPanelEl) processPanelEl.open = false;
+      if (markdown) {
+        markdown.hidden = false;
+        markdown.innerHTML = renderMarkdown(text);
+      }
+
+      const phase = item.div.querySelector('.phase');
+      if (payload.phase && !phase) {
+        const meta = item.div.querySelector('.meta');
+        const badge = document.createElement('span');
+        badge.className = 'phase';
+        badge.textContent = payload.phase;
+        meta.appendChild(document.createTextNode('·'));
+        meta.appendChild(badge);
+      } else if (phase && payload.phase) {
+        phase.textContent = payload.phase;
+      }
+
+      if (payload.roadbook || payload.roadbook_markdown) {
+        const old = item.div.querySelector('.roadbook');
+        if (old) old.remove();
+        const roadbook = document.createElement('div');
+        roadbook.className = 'roadbook';
+        roadbook.innerHTML = roadbookHtml(payload);
+        item.div.appendChild(roadbook);
+      }
+
+      if (payload.warnings?.length) {
+        const old = item.div.querySelector('.warnings');
+        if (old) old.remove();
+        const warnings = document.createElement('div');
+        warnings.className = 'warnings';
+        warnings.innerHTML = payload.warnings.map(escapeHtml).join('<br>');
+        item.div.appendChild(warnings);
+      }
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    function processPanel(item) {
+      let panel = item.div.querySelector('.process');
+      if (!panel) {
+        panel = document.createElement('details');
+        panel.className = 'process';
+        panel.open = true;
+        panel.innerHTML = '<summary><span class="process-title"></span></summary><ul class="process-steps"></ul>';
+        item.div.appendChild(panel);
+      }
+      return panel;
+    }
+
+    function phaseTitle(phase) {
+      const map = {
+        intake: '正在理解你的旅行需求',
+        researching: '正在搜索景点、美食与玩法',
+        verifying: '正在核验开放时间与实时信息',
+        writing: '正在编排逐日行程',
+      };
+      return map[phase] || phase || '';
+    }
+
+    function updateProcessTitle(item, data) {
+      const title = processPanel(item).querySelector('.process-title');
+      const current = phaseTitle(data.phase);
+      if (current) title.textContent = '💡 ' + current;
+    }
+
+    function handleProgressPhase(item, data) {
+      updateProcessTitle(item, data);
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    function handleProgressStep(item, data) {
+      const list = processPanel(item).querySelector('.process-steps');
+      const active = list.querySelector('li.active');
+      const incoming = `${data.label || ''}${data.detail || ''}`;
+      if (active && active.dataset.step === incoming) {
+        // Collapse consecutive identical actions (e.g. repeated spec reads).
+        updateProcessTitle(item, data);
+        els.messages.scrollTop = els.messages.scrollHeight;
+        return;
+      }
+      if (active) {
+        active.classList.remove('active');
+        active.classList.add('done');
+      }
+      const li = document.createElement('li');
+      li.className = 'active';
+      const detail = data.detail
+        ? ` <span class="detail">${escapeHtml(data.detail)}</span>`
+        : '';
+      li.innerHTML = `<span class="dot"></span><span>${escapeHtml(data.label || '')}${detail}</span>`;
+      li.dataset.step = incoming;
+      list.appendChild(li);
+      updateProcessTitle(item, data);
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    function handleProgressDone(item, data) {
+      const panel = processPanel(item);
+      const list = panel.querySelector('.process-steps');
+      list.querySelectorAll('li.active').forEach(li => {
+        li.classList.remove('active');
+        li.classList.add('done');
+      });
+      const title = panel.querySelector('.process-title');
+      title.textContent = '✅ 行程规划过程（点击展开查看）';
+      panel.open = false;
+      els.messages.scrollTop = els.messages.scrollHeight;
+    }
+
+    function parseSseBlock(block, item) {
+      let eventName = 'message';
+      let dataText = '';
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        if (line.startsWith('data:')) dataText += line.slice(5).trim();
+      }
+      if (!dataText) return;
+      let data;
+      try { data = JSON.parse(dataText); } catch { return; }
+
+      if (eventName === 'progress') {
+        if (data.kind === 'step') handleProgressStep(item, data);
+        else if (data.kind === 'phase') handleProgressPhase(item, data);
+        else if (data.kind === 'done') handleProgressDone(item, data);
+        return;
+      }
+      if (eventName === 'error') {
+        item.div.classList.add('error');
+        updateAssistantMessage(item, `请求失败：${data.message || '未知错误'}`);
+        return;
+      }
+      if (eventName !== 'result') return;
+
+      sessionId = data.session_id;
+      persistSessionId('travel', data.session_id);
+      updateAssistantMessage(item, data.message || '(空回复)', data);
+    }
+
+    async function send() {
+      const content = els.message.value.trim();
+      const base = normalizeBase(els.baseUrl.value);
+      const token = els.token.value.trim();
+
+      if (!content) return;
+      if (!base) { setError('请填写 API 地址'); return; }
+      if (authRequired && !token) { setError('请填写 DSH_API_TOKEN'); return; }
+
+      saveConfig();
+      appendMessage('user', content);
+      els.message.value = '';
+      pending = true;
+      els.sendBtn.disabled = true;
+      els.sendBtn.textContent = '发送中…';
+
+      const assistantItem = appendAssistantPlaceholder();
+      const body = {
+        session_id: sessionId,
+        message: content,
+        roadbook_format: 'both',
+      };
+
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (authRequired) headers.Authorization = `Bearer ${token}`;
+        const response = await fetch(base + streamEndpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(330000),
+        });
+
+        if (!response.ok) {
+          const text = await response.text();
+          assistantItem.div.classList.add('error');
+          updateAssistantMessage(assistantItem, `请求失败：${response.status}\n${text}`);
+          return;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            parseSseBlock(block, assistantItem);
+          }
+        }
+        if (buffer.trim()) parseSseBlock(buffer, assistantItem);
+      } catch (error) {
+        assistantItem.div.classList.add('error');
+        if (error.name === 'TimeoutError') updateAssistantMessage(assistantItem, '请求超时，请稍后重试');
+        else updateAssistantMessage(assistantItem, `网络错误：${error.message}`);
+      } finally {
+        pending = false;
+        els.sendBtn.disabled = false;
+        els.sendBtn.textContent = '发送';
+        els.message.focus();
+      }
+    }
+
+    function persistSessionId(namespace, sessionId) {
+      if (sessionId) localStorage.setItem(`dsh_session_${namespace}`, sessionId);
+    }
+
+    function clearSession() {
+      sessionId = null;
+      localStorage.removeItem('dsh_session_travel');
+      els.messages.innerHTML = '';
+    }
+
+    function formatTime(value) {
+      if (!value) return '';
+      try {
+        return new Date(value).toLocaleString('zh-CN', { hour12: false });
+      } catch {
+        return value;
+      }
+    }
+
+    async function deleteHistory(targetSessionId) {
+      if (!confirm('确定删除该会话？删除后不可恢复。')) return;
+      const base = normalizeBase(els.baseUrl.value);
+      const headers = {};
+      if (authRequired) headers.Authorization = `Bearer ${els.token.value.trim()}`;
+      try {
+        const response = await fetch(
+          `${base}/v1/sessions/${historyNamespace}/${targetSessionId}`,
+          { method: 'DELETE', headers },
+        );
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (targetSessionId === selectedHistoryId) {
+          els.historyModal.classList.add('hidden');
+          selectedHistoryId = null;
+        }
+        if (targetSessionId === sessionId) clearSession();
+        loadHistory();
+      } catch (error) {
+        alert(`删除失败：${error.message}`);
+      }
+    }
+
+    async function loadHistory() {
+      els.historyList.innerHTML = '<div class="empty">加载中…</div>';
+      try {
+        const base = normalizeBase(els.baseUrl.value);
+        const response = await fetch(`${base}/v1/sessions?namespace=${historyNamespace}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const items = await response.json();
+        if (!items.length) {
+          els.historyList.innerHTML = '<div class="empty">暂无历史会话</div>';
+          return;
+        }
+        els.historyList.innerHTML = '';
+        for (const item of items) {
+          const row = document.createElement('div');
+          row.className = 'history-item';
+          row.innerHTML = `
+            <div class="history-main">
+              <div class="history-title">${escapeHtml(item.title || item.session_id)}</div>
+              <div class="history-meta">
+                ${escapeHtml(formatTime(item.updated_at))} · ${item.turn_count} 轮 · ${escapeHtml(item.session_id)}
+              </div>
+            </div>
+            <button class="history-delete" type="button">删除</button>
+          `;
+          row.addEventListener('click', () => openHistory(item.session_id));
+          row.querySelector('.history-delete').addEventListener('click', (event) => {
+            event.stopPropagation();
+            deleteHistory(item.session_id);
+          });
+          els.historyList.appendChild(row);
+        }
+      } catch (error) {
+        els.historyList.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    function historyAssistantHtml(turn) {
+      const message = turn.message ?? turn.assistant_message ?? '(无助手回复)';
+      let html = `<div class="markdown">${renderMarkdown(message)}</div>`;
+      if (turn.roadbook || turn.roadbook_markdown) {
+        html += `<div class="roadbook">${roadbookHtml(turn)}</div>`;
+      }
+      if (turn.warnings?.length) {
+        html += `<div class="warnings">${turn.warnings.map(escapeHtml).join('<br>')}</div>`;
+      }
+      return html;
+    }
+
+    async function openHistory(sessionId) {
+      selectedHistoryId = sessionId;
+      els.historyModal.classList.remove('hidden');
+      els.historyTurns.innerHTML = '<div class="empty">加载中…</div>';
+      try {
+        const base = normalizeBase(els.baseUrl.value);
+        const response = await fetch(`${base}/v1/sessions/${historyNamespace}/${sessionId}/history`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        els.historyModalTitle.textContent = data.title || sessionId;
+        els.historyTurns.innerHTML = '';
+        if (!data.turns?.length) {
+          els.historyTurns.innerHTML = '<div class="empty">此会话暂无可展示的对话轮次</div>';
+          return;
+        }
+        for (const turn of data.turns) {
+          const article = document.createElement('article');
+          article.className = 'turn';
+          article.innerHTML = `
+            <div class="turn-head"><span>第 ${turn.turn} 轮</span></div>
+            <div class="turn-body">
+              <div>
+                <div class="bubble-label">用户</div>
+                <div class="bubble user markdown">${renderMarkdown(turn.user_message)}</div>
+              </div>
+              <div>
+                <div class="bubble-label">助手</div>
+                <div class="bubble assistant">${historyAssistantHtml(turn)}</div>
+              </div>
+            </div>
+          `;
+          els.historyTurns.appendChild(article);
+        }
+      } catch (error) {
+        els.historyTurns.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
+      }
+    }
+
+    function toggleHistory(force) {
+      const shouldShow = force ?? els.historyPanel.classList.contains('hidden');
+      els.historyPanel.classList.toggle('hidden', !shouldShow);
+      if (shouldShow) loadHistory();
+    }
+
+    els.historyBtn.addEventListener('click', () => toggleHistory());
+    els.historyRefresh.addEventListener('click', loadHistory);
+    els.closeHistoryBtn.addEventListener('click', () => els.historyModal.classList.add('hidden'));
+    els.continueHistoryBtn.addEventListener('click', () => {
+      if (!selectedHistoryId) return;
+      sessionId = selectedHistoryId;
+      persistSessionId(historyNamespace, selectedHistoryId);
+      els.historyModal.classList.add('hidden');
+      els.messages.innerHTML = '';
+    });
+    els.sendBtn.addEventListener('click', send);
+    els.clearBtn.addEventListener('click', clearSession);
+    els.message.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        send();
+      }
+    });
+
+    refreshAuthMode();
+  </script>
+</body>
+</html>

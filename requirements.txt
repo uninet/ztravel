@@ -1,0 +1,5 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32,<1
+pydantic-settings>=2.7,<3
+deepseek-harness-sdk==0.1.5rc1
+zstandard>=0.23,<1
