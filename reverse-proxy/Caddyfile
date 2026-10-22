@@ -46,11 +46,17 @@ build.ztour.site {
 	# ---------- 访问日志 ----------
 	# 结构化 JSON，便于用 jq 统计错误率与 p95 延迟。
 	# 只记录 path 与 UA，/v1/** 的请求体不落盘。
+	#
+	# 【为什么输出到 stdout 而不是文件】曾写成
+	#   output file /var/log/caddy/ztravel-access.log { roll_size 10MiB  ... }
+	# 结果 Caddy 起不来：systemd 以 User=caddy 运行它，而 Debian 打包的
+	# caddy.service 带 ProtectSystem=full，日志文件打开时报 permission denied ——
+	# 但同一个 caddy 用户在 shell 里 touch 同一个文件是成功的。
+	# 与其跟 unit 的沙箱规则较劲，不如交给 journald：它自带按大小轮转、
+	# 可用 journalctl 检索、且容器化部署里本来就更常见。
+	# 要落文件的话，systemd drop-in 里加 ReadWritePaths=/var/log/caddy 即可。
 	log {
-		output file /var/log/caddy/ztravel-access.log {
-			roll_size 10MiB
-			roll_keep 7
-		}
+		output stdout
 		format json
 	}
 

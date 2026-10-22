@@ -217,7 +217,23 @@ echo "==> [6/6] 反向代理（Caddy / HTTPS）"
 if command -v caddy >/dev/null 2>&1 && [[ -f "$APP_DIR/reverse-proxy/Caddyfile" ]]; then
   install -m 0644 "$APP_DIR/reverse-proxy/Caddyfile" /etc/caddy/Caddyfile
   if caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    systemctl reload caddy && echo "✅ Caddyfile 已安装并重载"
+    # 首次安装时 Caddy 没在跑，reload 会失败，所以要分支处理
+    if systemctl is-active caddy >/dev/null 2>&1; then
+      systemctl reload caddy && echo "✅ Caddyfile 已安装并重载"
+    else
+      systemctl enable caddy >/dev/null 2>&1 && systemctl restart caddy && echo "✅ Caddyfile 已安装并启动"
+    fi
+    sleep 3
+    if ! systemctl is-active caddy >/dev/null 2>&1; then
+      echo "❌ Caddy 启动失败，日志：journalctl -u caddy -n 30 --no-pager"
+      exit 1
+    fi
+    # 证书签发依赖 80 端口能从公网访问（ACME HTTP-01 挑战）。
+    # 云防火墙没放行 80 时，Let's Encrypt 会直接报
+    # "Timeout during connect (likely firewall problem)"，证书永远签不下来。
+    # 这里主动检查并把该做的动作说清楚，别让人对着一个 failed 的服务干瞪眼。
+    echo "   已监听：$(ss -lnt 2>/dev/null | grep -cE ':(80|443) ') 个 80/443 端口"
+    echo "   ⚠️ 若证书尚未签下来：到云控制台防火墙放行 TCP 80 与 443，然后 systemctl restart caddy。"
   else
     echo "❌ Caddyfile 校验失败，未重载（当前 Caddy 仍在跑旧配置）"
     exit 1
