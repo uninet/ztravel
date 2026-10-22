@@ -22,6 +22,20 @@ class Settings(BaseSettings):
     deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
     deepseek_base_url: str | None = Field(default=None, alias="DEEPSEEK_BASE_URL")
 
+    # 联网核验（web_search）是否真的可用。
+    #
+    # 【为什么要有这个开关】DeepSeek Harness 的 web_search 工具会向它自己的
+    # 搜索 LLM 端点发请求（事件名 web/deepseek-search-llm-request），而那个端点
+    # 写死在 SDK 里，不随 DEEPSEEK_BASE_URL 走。当前部署把模型端点指向了
+    # 硅基流动、但搜索端点仍是 DeepSeek 官方，配的又是硅基流动的 key →
+    # 搜索请求必然 401，于是「联网核验」从未真正工作过，模型退化成盲抓网页，
+    # 可它仍会输出「已核验」这类结论。
+    #
+    # 这里不去猜 SDK 内部的环境变量名（没有代码证据），而是把「核验不可用」
+    # 变成一条**显式、可信、可透传的事实**：告知模型 + 写进产出的 warnings。
+    # 等到确认了可用的搜索端点与 key，再把这个开关置 true。
+    web_search_available: bool = Field(default=False, alias="DSH_WEB_SEARCH_AVAILABLE")
+
     dsh_model: str = Field(default="deepseek-v4-flash", alias="DSH_MODEL")
     dsh_home: Path = Field(default=Path("/data/dsh-home"), alias="DSH_HOME")
     dsh_workspace: Path = Field(default=Path("/data/workspace"), alias="DSH_WORKSPACE")

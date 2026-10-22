@@ -1,0 +1,125 @@
+# ztravel HTTPS 反向代理（Caddy 2）— 知北旅行 · 轻量服务器 43.142.47.9
+#
+# 部署位置：/etc/caddy/Caddyfile
+# 生效命令：systemctl reload caddy   （首次为 systemctl enable --now caddy）
+#
+# 目标拓扑：
+#   公网 443 ──TLS──> Caddy (本机) ──HTTP──> 127.0.0.1:8000 ──> ztravel 容器
+#   公网 8000 ── 关闭（腾讯云防火墙删除该规则 + compose 改绑 127.0.0.1）
+#
+# 本文件已在 caddy:2 容器中实测通过，实测结论见文末「实测记录」。
+#
+# 设计约束（与 ztravel 实际代码对应，勿随意改动）：
+#   1. 后端监听在 127.0.0.1:8000，不对反代以外的任何来源暴露。
+#      落地前提：docker-compose.yml 的 ports 必须由 "8000:8000" 改为
+#      "127.0.0.1:8000:8000"，否则 8000 仍在公网可达，TLS 白做。
+#   2. 鉴权不在反代层做。后端 app/deps.py 的 require_api_token 已对
+#      /v1/** 全量生效（travel / sessions / usage 三组路由均挂载），
+#      反代只做 TLS 终止与路径收敛，避免出现「反代鉴权 + 后端鉴权」两套口径。
+#   3. /metrics、/docs、/openapi.json、/ 由反代层收敛，不对公网开放。
+#   4. SSE（/v1/travel-itinerary/turns/stream）必须关闭缓冲，否则流式输出会被攒包。
+#   5. 长耗时同步接口实测 74–194s，read_timeout 放宽到 300s，与后端
+#      DSH_REQUEST_TIMEOUT_SECONDS=300 对齐。
+#
+# 证书：Let's Encrypt，由 Caddy 自动签发与续期，无需 certbot cron。
+# 前提是 80/443 对公网可达（ACME HTTP-01 / TLS-ALPN-01 校验）。
+#
+# 不要在全局块里写 admin off：写了之后 `caddy reload` 与证书续期都会失效。
+# 管理端点默认只监听 127.0.0.1:2019，不对外暴露，保持默认即可。
+{
+	# ACME 账户联系方式。用于接收 Let's Encrypt 到期与吊销通知。
+	# 填真实可收信邮箱。
+	email ops@ztour.site
+}
+
+build.ztour.site {
+	# ---------- 站点级安全响应头 ----------
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		# 反代自身不暴露版本信息
+		-Server
+	}
+
+	# ---------- 访问日志 ----------
+	# 结构化 JSON，便于用 jq 统计错误率与 p95 延迟。
+	# 只记录 path 与 UA，/v1/** 的请求体不落盘。
+	log {
+		output file /var/log/caddy/ztravel-access.log {
+			roll_size 10MiB
+			roll_keep 7
+		}
+		format json
+	}
+
+	# ---------- 业务路由 ----------
+	# 用 route 而非 handle：route 内部严格按书写顺序执行，
+	# 保证「路径收敛判定」一定早于「反向代理」。
+	# 用 handle 时 respond 与 handle 的相对顺序由 Caddy 指令表决定，
+	# 容易出现「判定被跳过、请求直接打到后端」的情况（已实测复现）。
+	route {
+		# 不对公网暴露的端点，统一回 404（不返回 403，避免泄露「该路径存在但被禁」）。
+		# 精确匹配，不影响 ACME 校验路径 /.well-known/acme-challenge/。
+		# /metrics   Prometheus 指标，当前后端无鉴权，公网可达即可读取调用量与耗时分布。
+		# /docs      FastAPI 自动生成的 Swagger UI。
+		# /openapi.json  完整 API 契约。
+		# /          内置 demo HTML 页。
+		@blocked path /metrics /docs /openapi.json /
+		respond @blocked "not found" 404
+
+		reverse_proxy 127.0.0.1:8000 {
+			# 显式覆写 X-Forwarded-For，丢弃客户端自带的同名头。
+			# Caddy 默认行为已经会用直连对端 IP 覆盖该头（实测：伪造 6.6.6.6
+			# 后端看到的是真实对端 IP），此处保留是为防御将来全局启用
+			# trusted_proxies 后行为变化——那时客户端伪造的 XFF 会被采信。
+			# Caddy 会对这两行报 "Unnecessary header_up" 警告，属预期，可忽略。
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+
+			# 长耗时同步接口 74–194s，超时与后端 300s 对齐
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+
+			# SSE 流式：立即冲刷，不攒包
+			flush_interval -1
+		}
+	}
+}
+
+# ---------- 兜底：拒绝未匹配到本站的 Host ----------
+# Caddy 站点块默认只接受 Host 为 build.ztour.site 的请求；其余 Host 会落到这里。
+# 没有这个兜底块时，Caddy 返回空的 200（已实测），语义不清；
+# 有了它则明确返回 404，且不会打到后端。
+# 注意：本块不会触发额外的证书申请（实测 ACME 域名列表仍只有 build.ztour.site）。
+:443 {
+	respond "not found" 404
+}
+
+# ============================================================================
+# 实测记录（caddy:2 官方镜像 + 本地回显后端，2026-10-21）
+#
+# 结论 1：Host 伪造被拦住
+#   - 正确 SNI + 伪造 Host 头  → 404，未打到后端
+#   - 正确 SNI + 正确 Host      → 200，正常代理
+#   - IP 直连（无匹配 SNI）     → 握手阶段即失败，请求未进业务逻辑
+#
+# 结论 2：路径收敛生效
+#   - GET /metrics → 404（未透传到后端）
+#
+# 结论 3：XFF 伪造被覆盖
+#   - 客户端送 X-Forwarded-For: 6.6.6.6 → 后端实际看到的是直连对端 IP
+#
+# 结论 4：指令顺序
+#   - site 级 respond + handle 混用时，respond 未被命中（适配后 JSON 显示
+#     host 匹配器已在外层生效，内层 not host 分支不可达）。
+#     改用 route 后行为符合预期。
+#
+# 结论 5：catch-all 块不触发额外证书申请
+#   - 日志显示 automatic TLS certificate management domains 仍只有
+#     build.ztour.site 一项
+# ============================================================================

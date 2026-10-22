@@ -9,3 +9,6 @@ venv/
 
 .runtime/
 data/
+
+# 本地 pytest 临时目录（沙箱不允许用系统 tmp，测试时指定到项目内）
+.pytest_tmp/

@@ -48,7 +48,10 @@ def test_travel_parses_json_envelope(client):
     assert "roadbook" not in payload
     assert "roadbook_markdown" not in payload
     assert payload["roadbook_format"] == "both"
-    assert payload["warnings"] == []
+    # 当前部署的联网核验是关闭的（DSH_WEB_SEARCH_AVAILABLE 默认 false），
+    # 所以每次产出都必须带一条「未做联网核验」的警告。
+    # 这条以前不存在 —— 于是「已核验」这类结论会随分享链接公开出去。
+    assert any("not been verified" in w for w in payload["warnings"]), payload["warnings"]
 
 
 def test_travel_invalid_json_is_retried_once(client):

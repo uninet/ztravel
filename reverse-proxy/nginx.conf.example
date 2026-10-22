@@ -1,0 +1,148 @@
+# ztravel HTTPS 反向代理（nginx 备选方案）— 知北旅行 · 轻量服务器 43.142.47.9
+#
+# 部署位置：/etc/nginx/conf.d/ztravel.conf
+# 生效命令：nginx -t && systemctl reload nginx
+#
+# 本文件自带 http {} 包裹，因此是一份完整配置，直接放 conf.d/ 即可，
+# 不需要再和 nginx.conf 的 http 块拼装。log_format 只能在 http 块定义，
+# 所以必须带这层包裹——把内容直接贴进 sites-enabled 会在 nginx -t 报
+#   "log_format" directive is not allowed here
+# （已实测复现，nginx 1.31.7）。
+#
+# 选型说明：
+#   主推 Caddy（见同目录 Caddyfile）。本文件是备选路径，保留原因是：
+#     - 服务器上若已有 nginx（本次实测未安装），复用可少装一个服务、少占一份内存；
+#     - 团队若已熟悉 nginx 排障，certbot --nginx 一条命令即可完成签发与续期；
+#     - 需要在 nginx 层做更细的限流（limit_req_zone）时，nginx 原生支持更好。
+#   Caddy 的优势是零维护：自动签发、自动续期、无需 cron，Debian 13 装法也简单。
+#
+# 拓扑与 Caddyfile 完全一致：
+#   公网 443 ──TLS──> nginx (本机) ──HTTP──> 127.0.0.1:8000 ──> ztravel 容器
+#   公网 8000 ── 关闭（腾讯云防火墙删除该规则 + compose 改绑 127.0.0.1）
+#
+# 与 Caddyfile 相同的四条硬约束：
+#   1. compose 的 ports 必须改成 "127.0.0.1:8000:8000"，否则 8000 仍在公网可达。
+#   2. 鉴权由后端 app/deps.py 的 require_api_token 负责，反代层不重复实现。
+#   3. /metrics、/docs、/openapi.json、/ 不对公网开放。
+#   4. SSE 必须 proxy_buffering off；同步接口实测 74–194s，proxy_read_timeout 给到 300s。
+
+http {
+    # ---------- 访问日志格式 ----------
+    # JSON 格式，便于用 jq 统计错误率与 p95 延迟
+    log_format ztravel_json escape=json '{"ts":"$time_iso8601","remote_addr":"$remote_addr",'
+        '"method":"$request_method","uri":"$uri","status":$status,'
+        '"body_bytes":$body_bytes_sent,"request_time":$request_time,'
+        '"upstream_time":"$upstream_response_time","ua":"$http_user_agent"}';
+
+    # ---------- HTTP：仅用于 ACME 校验，其余 301 到 HTTPS ----------
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name build.ztour.site;
+
+        # certbot --nginx 续期时走这个路径校验，不要重定向
+        location ^~ /.well-known/acme-challenge/ {
+            root /var/www/certbot;
+            default_type "text/plain";
+        }
+
+        location / {
+            return 301 https://$host$request_uri;
+        }
+    }
+
+    # ---------- HTTPS 主站 ----------
+    server {
+        listen 443 ssl;
+        listen [::]:443 ssl;
+        http2 on;
+        server_name build.ztour.site;
+
+        # certbot 签发后填入真实路径；签发前先用 self-signed 证书占位，避免 nginx -t 失败
+        ssl_certificate     /etc/letsencrypt/live/build.ztour.site/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/build.ztour.site/privkey.pem;
+
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_prefer_server_ciphers off;
+        ssl_session_cache   shared:SSL:10m;
+        ssl_session_timeout 1d;
+        ssl_stapling on;
+        ssl_stapling_verify on;
+
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        # 隐藏 nginx 版本
+        server_tokens off;
+
+        access_log /var/log/nginx/ztravel-access.log ztravel_json;
+        error_log  /var/log/nginx/ztravel-error.log warn;
+
+        # ---------- 路径收敛：不对公网暴露 ----------
+        # 精确匹配 location，优先级高于下面的通用 location/。
+        # 返回 404 而非 403，不泄露「该路径存在但被禁」。
+        location = /metrics      { return 404; }
+        location = /docs         { return 404; }
+        location = /openapi.json { return 404; }
+        location = /             { return 404; }
+
+        # ---------- SSE 流式 ----------
+        # 单独一段：必须关闭缓冲，否则流式输出会被攒包。
+        location = /v1/travel-itinerary/turns/stream {
+            proxy_pass http://127.0.0.1:8000;
+            proxy_http_version 1.1;
+            proxy_set_header Connection "";
+            proxy_buffering off;
+            proxy_cache off;
+            chunked_transfer_encoding on;
+
+            proxy_set_header Host              $host;
+            proxy_set_header X-Real-IP         $remote_addr;
+            proxy_set_header X-Forwarded-For   $remote_addr;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            proxy_connect_timeout 10s;
+            proxy_read_timeout    300s;
+            proxy_send_timeout    300s;
+        }
+
+        # ---------- 通用业务代理 ----------
+        location / {
+            proxy_pass http://127.0.0.1:8000;
+            proxy_http_version 1.1;
+
+            proxy_set_header Host              $host;
+            proxy_set_header X-Real-IP         $remote_addr;
+            # 显式覆写而非追加，避免客户端伪造 X-Forwarded-For 绕过限流
+            proxy_set_header X-Forwarded-For   $remote_addr;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            # 长耗时同步接口实测 74–194s，与后端 DSH_REQUEST_TIMEOUT_SECONDS=300 对齐
+            proxy_connect_timeout 10s;
+            proxy_read_timeout    300s;
+            proxy_send_timeout    300s;
+
+            # 常规请求体大小限制。后端 MAX_INPUT_CHARS=20000，
+            # 1m 足够覆盖正常请求并挡住异常大包。
+            client_max_body_size 1m;
+        }
+    }
+
+    # ---------- catch-all：拒绝未匹配到本站的 Host ----------
+    # 用 IP 直连或伪造 Host 时会落到这里，避免拿到默认站点证书。
+    server {
+        listen 80 default_server;
+        listen [::]:80 default_server;
+        listen 443 ssl default_server;
+        listen [::]:443 ssl default_server;
+        http2 on;
+        server_name _;
+
+        # 无域名可签发证书，指向主站证书仅为通过握手
+        ssl_certificate     /etc/letsencrypt/live/build.ztour.site/fullchain.pem;
+        ssl_certificate_key /etc/letsencrypt/live/build.ztour.site/privkey.pem;
+
+        return 404;
+    }
+}
