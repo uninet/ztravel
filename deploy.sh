@@ -187,10 +187,33 @@ echo "==> [3/6] 构建并拉起服务（国内源加速，可用 ZT_PIP_INDEX_UR
 # 腾讯云 PyPI 镜像 0.16s、清华 0.45s，故默认走腾讯云镜像。
 PIP_INDEX_URL="${ZT_PIP_INDEX_URL:-https://mirrors.cloud.tencent.com/pypi/simple}"
 APT_MIRROR="${ZT_APT_MIRROR:-mirrors.cloud.tencent.com}"
+
+# 【镜像 tag = 部署的 commit 短 hash】
+# 目的：线上跑的是哪份代码有唯一答案，且可按版本回滚（原先 build: . 无 tag，
+# 每次 build 都是匿名镜像，旧镜像变 dangling —— 这正是 ADR-001 §2.4 说的「不可回滚」）。
+# 取值优先级：外部传入 ZT_IMAGE_TAG > 服务器上 .deployed-commit > git HEAD > dev
+ZT_IMAGE_TAG="${ZT_IMAGE_TAG:-}"
+if [[ -z "$ZT_IMAGE_TAG" ]]; then
+  if [[ -f .deployed-commit ]]; then
+    ZT_IMAGE_TAG="$(cat .deployed-commit | tr -d '[:space:]' | cut -c1-7)"
+  elif git rev-parse --short HEAD >/dev/null 2>&1; then
+    ZT_IMAGE_TAG="$(git rev-parse --short HEAD)"
+  else
+    ZT_IMAGE_TAG="dev"
+  fi
+fi
+export ZT_IMAGE_TAG
+echo "镜像 tag: ztravel:${ZT_IMAGE_TAG}"
+
 docker compose build \
   --build-arg PIP_INDEX_URL="$PIP_INDEX_URL" \
   --build-arg APT_MIRROR="$APT_MIRROR"
 docker compose up -d --remove-orphans
+
+# 落 commit 标记：让「服务器上跑的是哪份代码」在服务器本地可查（不依赖 git）
+# 写的是实际使用的 tag，不猜来源。
+printf '%s\n' "$ZT_IMAGE_TAG" > .deployed-commit
+chmod 644 .deployed-commit
 echo "容器状态："
 docker compose ps
 

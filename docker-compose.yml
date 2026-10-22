@@ -1,5 +1,11 @@
 services:
   deepseek-harness-api:
+    # 【为什么必须有 image tag】原先只写 build: . —— 每次 build 产生一个新匿名镜像，
+    # 旧镜像变 dangling，**线上跑的是哪份代码无法定位，也无法按版本回滚**。
+    # 镜像 tag = 部署的 commit 短 hash（由 deploy.sh 传入 ZT_IMAGE_TAG），
+    # 于是「线上跑的代码」有唯一答案，回滚有明确目标（docker compose 换 tag 重起）。
+    # 保留 build: 以便 ZT_IMAGE_TAG 未设置时仍能本地构建。
+    image: ztravel:${ZT_IMAGE_TAG:-dev}
     build: .
     ports:
       # 只绑回环：8000 不对公网暴露，TLS 才有意义。
