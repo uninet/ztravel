@@ -13,14 +13,17 @@
 
 ## 本地校验
 
-`scripts/validate-itinerary.mjs` 只校验技能内部使用的旅程 JSON：
+`scripts/validate-itinerary.mjs` 只校验技能内部实验用的旅程 JSON（线上 HTTP API 使用另一套 `roadbook` 结构，不调用本脚本）：
 
-- `title` 必填；
-- `days[].id` 唯一；
-- 每个 activity 有稳定 `id`、正整数 `order` 和 `title`；
+- `title` 必填；`days` 数量 1–30；
+- `days[].id` 唯一（与 activity id 分属不同命名空间）；
+- 每个 activity 有稳定 `id`、正整数 `order` 和 `title`；同一天内 `order` 不可重复；
 - `map_role` 必须是 `poi` 或 `event`；
-- `poi` 必须有具名 `location.name`；
-- `event.location_ref` 只能引用已存在的 `poi`。
+- `poi` 必须有具名的 `location.name`（含「附近 / 周边 / 待定 / 待确认 / 未知」等占位词会被拒绝）；
+- `event` 必须带 `location_ref`，且只能引用**同一天内**已存在的 `poi`；
+- `time` 可选，格式 `HH:MM` 或 `HH:MM-HH:MM`，同一
+
+天内按出现顺序不得时间倒挂。
 
 运行测试：
 

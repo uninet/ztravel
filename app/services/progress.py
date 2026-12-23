@@ -5,6 +5,8 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..config import get_settings
+
 # User-facing labels for the coarse planning stages.
 PHASE_LABELS: dict[str, str] = {
     "intake": "正在理解你的旅行需求",
@@ -20,6 +22,12 @@ _TOOL_LABELS: dict[str, str] = {
     "read": "正在查阅行程规划规范",
     "web_search": "正在搜索并筛选相关攻略",
     "web_fetch": "正在核验实时信息",
+}
+
+# Labels used when web verification is unavailable: never imply verification.
+_UNVERIFIED_TOOL_LABELS: dict[str, str] = {
+    "web_search": "正在检索相关参考（未核验）",
+    "web_fetch": "正在读取网页（未核验）",
 }
 
 _DEFAULT_TOOL_LABEL = "正在处理行程信息"
@@ -73,7 +81,10 @@ def _tool_detail(name: str, arguments: Any) -> str:
     return ""
 
 
-def _tool_label(name: str, detail: str) -> str:
+def _tool_label(name: str, detail: str, *, web_search_available: bool = True) -> str:
+    if not web_search_available and name in _UNVERIFIED_TOOL_LABELS:
+        base = _UNVERIFIED_TOOL_LABELS[name]
+        return f"{base}：" if detail else base
     if name == "web_search" and detail:
         return "正在搜索并筛选："
     if name == "web_fetch" and detail:
@@ -90,7 +101,13 @@ class ProgressTranslator:
     prompts, internal paths, or fetched web content.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, web_search_available: bool | None = None) -> None:
+        if web_search_available is None:
+            try:
+                web_search_available = bool(get_settings().web_search_available)
+            except Exception:
+                web_search_available = False
+        self.web_search_available = web_search_available
         self._started = time.monotonic()
         self._phase: str | None = None
         self._step_no = 0
@@ -190,12 +207,15 @@ class ProgressTranslator:
             self._phase = "researching"
         elif name == "web_fetch":
             self._saw_fetch = True
-            self._phase = "verifying"
+            if self.web_search_available:
+                self._phase = "verifying"
 
         detail = _tool_detail(name, data.get("arguments"))
         self._step_no += 1
         event = self._base("step")
-        event["label"] = _tool_label(name, detail)
+        event["label"] = _tool_label(
+            name, detail, web_search_available=self.web_search_available
+        )
         event["tool"] = name
         if detail:
             event["detail"] = detail

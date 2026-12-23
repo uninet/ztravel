@@ -182,7 +182,7 @@ def test_连路书都没有时仍然抛错():
 def test_联网核验不可用时产出带未核实警告():
     worker = _Worker(responses=[_json()])
     env = asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
-    assert any("not been verified" in w for w in env.warnings), env.warnings
+    assert any("未进行联网核验" in w for w in env.warnings), env.warnings
     # prompt 里也要告诉模型「别声称已核验」
     assert "联网核验服务当前不可用" in worker.calls[0]
 
@@ -191,5 +191,189 @@ def test_联网核验可用时不加未核实警告(monkeypatch):
     monkeypatch.setenv("DSH_WEB_SEARCH_AVAILABLE", "true")
     worker = _Worker(responses=[_json()])
     env = asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
-    assert not any("not been verified" in w for w in env.warnings), env.warnings
+    assert not any("未进行联网核验" in w for w in env.warnings), env.warnings
     assert "联网核验服务当前不可用" not in worker.calls[0]
+
+
+# --------------------------------------------------------------------------
+# 2026-12-23 回归：salvage 只救本轮 / JSON 提取 / 截断告警 / 熔断计数
+# --------------------------------------------------------------------------
+
+def test_salvage_never_rescues_a_stale_round():
+    bad_phase = _json(phase="weird_phase")
+    worker = _Worker(responses=[bad_phase, "not json at all", "still not json"])
+    with pytest.raises(TravelOutputError):
+        asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
+    assert len(worker.calls) == 3
+
+
+def test_extract_json_object_handles_prose_with_braces_and_fences():
+    from app.services.envelope import extract_json_object, normalize_warnings
+
+    text = '说明文字 {不是 JSON} 开头\n```json\n' + _json() + '\n```\n尾巴 {还有大括号}'
+    payload = extract_json_object(text)
+    assert payload["phase"] == "delivered"
+    assert normalize_warnings("单条告警") == ["单条告警"]
+    assert normalize_warnings(None) == []
+
+
+@pytest.mark.parametrize("reason", ["max-tokens", "max_tokens", "length"])
+def test_truncation_finish_reasons_warn(reason):
+    @dataclass
+    class _R:
+        final_response: str
+        finish_reason: str | None = reason
+
+        async def run(self, content: str, *, on_notification=None):
+            return self
+
+    # Reuse _Worker shape with a custom finish_reason via small wrapper.
+    @dataclass
+    class _W:
+        responses: list
+        calls: list = field(default_factory=list)
+        finish_reason: str | None = reason
+
+        async def run(self, content, *, on_notification=None):
+            self.calls.append(content)
+            item = self.responses.pop(0)
+
+            class Result:
+                final_response = item
+
+            Result.finish_reason = self.finish_reason
+            return Result()
+
+    env = asyncio.run(run_travel_turn(_W(responses=[_json()]), "规划成都"))
+    assert any("truncated" in w for w in env.warnings), env.warnings
+
+
+def test_single_request_with_three_invalid_outputs_counts_as_one_breaker_failure():
+    from app.services.breaker import get_breaker, reset_breaker
+
+    reset_breaker()
+    worker = _Worker(responses=["not json", "not json", "not json"])
+    with pytest.raises(TravelOutputError):
+        asyncio.run(run_travel_turn(worker, "规划成都"))
+    breaker = get_breaker()
+    assert breaker.state == "closed"
+    assert breaker._consecutive_failures == 1
+
+
+def test_non_numeric_usage_tokens_do_not_crash(monkeypatch):
+    from types import SimpleNamespace
+
+    def notif(event):
+        return SimpleNamespace(method="session.event", payload={"event": event})
+
+    def _run():
+        worker = _Worker(responses=[_json()])
+        original_run = worker.run
+
+        async def run(content, *, on_notification=None):
+            if on_notification is not None:
+                on_notification(notif({
+                    "type": "assistant/message",
+                    "data": {"usage": {"inputTokens": "not-a-number", "totalTokens": 12}},
+                }))
+            return await original_run(content, on_notification=None)
+
+        worker.run = run  # type: ignore[method-assign]
+        env = asyncio.run(run_travel_turn(worker, "规划成都", on_notification=lambda n: None))
+        return env
+
+    env = _run()
+    assert env.usage is not None
+    assert env.usage["input_tokens"] == 0
+
+
+# --------------------------------------------------------------------------
+# 2026-12-23 回归：salvage 只救本轮 / JSON 提取 / 截断告警 / 熔断计数
+# --------------------------------------------------------------------------
+
+def test_salvage_never_rescues_a_stale_round():
+    bad_phase = _json(phase="weird_phase")
+    worker = _Worker(responses=[bad_phase, "not json at all", "still not json"])
+    with pytest.raises(TravelOutputError):
+        asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
+    assert len(worker.calls) == 3
+
+
+def test_extract_json_object_handles_prose_with_braces_and_fences():
+    from app.services.envelope import extract_json_object, normalize_warnings
+
+    text = '说明文字 {不是 JSON} 开头\n```json\n' + _json() + '\n```\n尾巴 {还有大括号}'
+    payload = extract_json_object(text)
+    assert payload["phase"] == "delivered"
+    assert normalize_warnings("单条告警") == ["单条告警"]
+    assert normalize_warnings(None) == []
+
+
+@pytest.mark.parametrize("reason", ["max-tokens", "max_tokens", "length"])
+def test_truncation_finish_reasons_warn(reason):
+    @dataclass
+    class _R:
+        final_response: str
+        finish_reason: str | None = reason
+
+        async def run(self, content: str, *, on_notification=None):
+            return self
+
+    # Reuse _Worker shape with a custom finish_reason via small wrapper.
+    @dataclass
+    class _W:
+        responses: list
+        calls: list = field(default_factory=list)
+        finish_reason: str | None = reason
+
+        async def run(self, content, *, on_notification=None):
+            self.calls.append(content)
+            item = self.responses.pop(0)
+
+            class Result:
+                final_response = item
+
+            Result.finish_reason = self.finish_reason
+            return Result()
+
+    env = asyncio.run(run_travel_turn(_W(responses=[_json()]), "规划成都"))
+    assert any("truncated" in w for w in env.warnings), env.warnings
+
+
+def test_single_request_with_three_invalid_outputs_counts_as_one_breaker_failure():
+    from app.services.breaker import get_breaker, reset_breaker
+
+    reset_breaker()
+    worker = _Worker(responses=["not json", "not json", "not json"])
+    with pytest.raises(TravelOutputError):
+        asyncio.run(run_travel_turn(worker, "规划成都"))
+    breaker = get_breaker()
+    assert breaker.state == "closed"
+    assert breaker._consecutive_failures == 1
+
+
+def test_non_numeric_usage_tokens_do_not_crash(monkeypatch):
+    from types import SimpleNamespace
+
+    def notif(event):
+        return SimpleNamespace(method="session.event", payload={"event": event})
+
+    def _run():
+        worker = _Worker(responses=[_json()])
+        original_run = worker.run
+
+        async def run(content, *, on_notification=None):
+            if on_notification is not None:
+                on_notification(notif({
+                    "type": "assistant/message",
+                    "data": {"usage": {"inputTokens": "not-a-number", "totalTokens": 12}},
+                }))
+            return await original_run(content, on_notification=None)
+
+        worker.run = run  # type: ignore[method-assign]
+        env = asyncio.run(run_travel_turn(worker, "规划成都", on_notification=lambda n: None))
+        return env
+
+    env = _run()
+    assert env.usage is not None
+    assert env.usage["input_tokens"] == 0

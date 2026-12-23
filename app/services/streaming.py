@@ -36,6 +36,7 @@ def event_stream(
     result_payload: Callable[[T], dict[str, Any]],
     *,
     on_interrupt: Callable[[], Awaitable[Any] | Any] | None = None,
+    web_search_available: bool | None = None,
 ) -> StreamingResponse:
     """Stream translated progress events over SSE, then a final result.
 
@@ -48,7 +49,7 @@ def event_stream(
     async def generator() -> AsyncIterator[str]:
         loop = asyncio.get_running_loop()
         notifications: asyncio.Queue[Any] = asyncio.Queue()
-        translator = ProgressTranslator()
+        translator = ProgressTranslator(web_search_available=web_search_available)
         delivered_result = False
 
         def on_notification(notification: Any) -> None:
@@ -81,9 +82,12 @@ def event_stream(
                     break
         except Exception as exc:
             delivered_result = False
+            # Never forward internal exception text (paths, endpoints, SDK
+            # messages) to the client; keep the detail in server logs only.
+            logger.warning("travel stream failed: %s", exc, exc_info=True)
             yield sse_event(
                 "error",
-                {"code": "STREAM_FAILED", "message": str(exc) or exc.__class__.__name__},
+                {"code": "STREAM_FAILED", "message": "生成过程出现异常，请稍后重试"},
             )
         finally:
             if get_task is not None:

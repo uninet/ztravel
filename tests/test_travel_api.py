@@ -51,7 +51,7 @@ def test_travel_parses_json_envelope(client):
     # 当前部署的联网核验是关闭的（DSH_WEB_SEARCH_AVAILABLE 默认 false），
     # 所以每次产出都必须带一条「未做联网核验」的警告。
     # 这条以前不存在 —— 于是「已核验」这类结论会随分享链接公开出去。
-    assert any("not been verified" in w for w in payload["warnings"]), payload["warnings"]
+    assert any("未进行联网核验" in w for w in payload["warnings"]), payload["warnings"]
 
 
 def test_travel_invalid_json_is_retried_once(client):
@@ -69,14 +69,16 @@ def test_travel_invalid_json_is_retried_once(client):
     assert len(worker.calls) == 2
 
 
-def test_travel_invalid_json_twice_is_502(client):
-    client.manager.next_response = ["not json", "still not json"]
+def test_travel_invalid_json_three_times_is_502(client):
+    client.manager.next_response = ["not json", "still not json", "never json"]
     response = client.post(
         "/v1/travel-itinerary/turns",
         headers=auth_headers(),
         json={"message": "想去京都"},
     )
     assert response.status_code == 502
+    # The session worker is closed after the third invalid output is discarded.
+    assert len(client.manager.closed) == 1
 
 
 def test_travel_both_format_returns_roadbook_and_markdown(client):
@@ -228,7 +230,11 @@ def test_travel_stream_emits_translated_progress_then_result(client):
     assert kinds[0] == "phase" and progress[0]["phase"] == "intake"
     assert kinds[1] == "step" and progress[1]["tool"] == "skill"
     assert kinds[2] == "step" and progress[2]["tool"] == "web_search" and progress[2]["phase"] == "researching"
-    assert kinds[3] == "step" and progress[3]["tool"] == "web_fetch" and progress[3]["phase"] == "verifying"
+    # Default deployment has web verification disabled, so the fetch step must
+    # not claim to be verifying anything.
+    assert kinds[3] == "step" and progress[3]["tool"] == "web_fetch"
+    assert progress[3]["phase"] != "verifying"
+    assert "未核验" in progress[3]["label"]
     assert kinds[4] == "phase" and progress[4]["phase"] == "writing"
     assert kinds[5] == "done"
 
@@ -259,3 +265,42 @@ def test_travel_primary_message_includes_current_date(client):
     assert today in sent
     assert "不要使用过时的历史年份" in sent
     assert "想去成都" in sent
+
+
+def test_travel_blank_message_is_unprocessable(client):
+    response = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "   "},
+    )
+    assert response.status_code == 422
+
+
+def test_travel_delivered_json_without_parseable_roadbook_is_502(client):
+    client.manager.next_response = json.dumps(travel_payload(
+        phase="delivered",
+        roadbook_markdown="随便一段没有路书结构的文字",
+    ))
+    response = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "roadbook_format": "json"},
+    )
+    assert response.status_code == 502
+
+
+def test_correction_prompt_carries_original_request_and_regenerates_when_no_json(client):
+    client.manager.next_response = [
+        "not json at all",
+        json.dumps(travel_payload()),
+    ]
+    response = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "成都三天两晚亲子游"},
+    )
+    assert response.status_code == 200
+    worker = next(iter(client.manager.workers.values()))
+    correction = worker.calls[1]
+    assert "成都三天两晚亲子游" in correction
+    assert "regenerate the complete JSON object" in correction

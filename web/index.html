@@ -930,11 +930,16 @@
       }
     }
 
+    function authHeaders() {
+      const headers = {};
+      if (authRequired) headers.Authorization = `Bearer ${els.token.value.trim()}`;
+      return headers;
+    }
+
     async function deleteHistory(targetSessionId) {
       if (!confirm('确定删除该会话？删除后不可恢复。')) return;
       const base = normalizeBase(els.baseUrl.value);
-      const headers = {};
-      if (authRequired) headers.Authorization = `Bearer ${els.token.value.trim()}`;
+      const headers = authHeaders();
       try {
         const response = await fetch(
           `${base}/v1/sessions/${historyNamespace}/${targetSessionId}`,
@@ -956,7 +961,9 @@
       els.historyList.innerHTML = '<div class="empty">加载中…</div>';
       try {
         const base = normalizeBase(els.baseUrl.value);
-        const response = await fetch(`${base}/v1/sessions?namespace=${historyNamespace}`);
+        const response = await fetch(`${base}/v1/sessions?namespace=${historyNamespace}`, {
+          headers: authHeaders(),
+        });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const items = await response.json();
         if (!items.length) {
@@ -994,8 +1001,11 @@
       if (turn.roadbook || turn.roadbook_markdown) {
         html += `<div class="roadbook">${roadbookHtml(turn)}</div>`;
       }
-      if (turn.warnings?.length) {
-        html += `<div class="warnings">${turn.warnings.map(escapeHtml).join('<br>')}</div>`;
+      const warnings = Array.isArray(turn.warnings)
+        ? turn.warnings
+        : (typeof turn.warnings === 'string' && turn.warnings ? [turn.warnings] : []);
+      if (warnings.length) {
+        html += `<div class="warnings">${warnings.map(escapeHtml).join('<br>')}</div>`;
       }
       return html;
     }
@@ -1006,7 +1016,9 @@
       els.historyTurns.innerHTML = '<div class="empty">加载中…</div>';
       try {
         const base = normalizeBase(els.baseUrl.value);
-        const response = await fetch(`${base}/v1/sessions/${historyNamespace}/${sessionId}/history`);
+        const response = await fetch(`${base}/v1/sessions/${historyNamespace}/${sessionId}/history`, {
+          headers: authHeaders(),
+        });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         els.historyModalTitle.textContent = data.title || sessionId;

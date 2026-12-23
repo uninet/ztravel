@@ -8,11 +8,12 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from .config import get_settings
+from .deps import require_api_token
 from .routes import health, history, travel, usage
 from .runtime.manager import close_runtime_manager, get_runtime_manager, init_runtime_manager
 from .services import metrics
@@ -85,10 +86,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_settings().cors_origin_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Session-Owner"],
 )
 
 
@@ -115,7 +116,11 @@ async def index() -> FileResponse:
     )
 
 
-@app.get("/internal/active-sessions", include_in_schema=False)
+@app.get(
+    "/internal/active-sessions",
+    include_in_schema=False,
+    dependencies=[Depends(require_api_token)],
+)
 async def internal_active_sessions() -> dict[str, int]:
     manager = get_runtime_manager()
     count = manager.active_session_count

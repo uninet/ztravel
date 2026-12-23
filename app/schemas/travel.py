@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 TravelPhase = Literal[
     "intake",
@@ -27,6 +27,13 @@ class TravelTurnRequest(BaseModel):
             "roadbook, 'markdown' returns roadbook_markdown, 'both' returns both."
         ),
     )
+
+    @field_validator("message")
+    @classmethod
+    def _reject_blank_message(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank")
+        return value
 
 
 class TravelTurnResponse(BaseModel):

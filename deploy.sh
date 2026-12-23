@@ -28,15 +28,16 @@ APP_DIR="${ZT_DIR:-/opt/ztravel}"
 cd "$APP_DIR"
 
 ROTATE_TOKEN=0
+ASSUME_YES=0
 for arg in "$@"; do
   case "$arg" in
-    --yes) ;;
+    --yes) ASSUME_YES=1 ;;
     --rotate-token) ROTATE_TOKEN=1 ;;
     *) echo "未知参数：$arg（可用：--yes --rotate-token）" >&2; exit 2 ;;
   esac
 done
 
-if [[ "${1:-}" != "--yes" ]]; then
+if [[ "$ASSUME_YES" -ne 1 ]]; then
   read -r -p "将在 $APP_DIR 安装 Docker 并部署 ztravel(8000)，继续? [yes/No] " ans
   [[ "$ans" == "yes" ]] || { echo "已取消"; exit 0; }
 fi
@@ -169,18 +170,46 @@ if [[ -z "${DEEPSEEK_API_KEY:-}" ]]; then
   exit 1
 fi
 DEEPSEEK_BASE_URL="${DEEPSEEK_BASE_URL:-${OLD_BASE:-https://api.siliconflow.cn/v1}}"
-DSH_MODEL="${DSH_MODEL:-${OLD_MODEL:-deepseek-ai/DeepSeek-V4-Flash}}"
-cat > .env <<EOF
-DSH_API_TOKEN=${DSH_API_TOKEN}
-DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY}
-DEEPSEEK_BASE_URL=${DEEPSEEK_BASE_URL}
-DSH_MODEL=${DSH_MODEL}
-DSH_AUTH_DISABLED=false
-DSH_LOG_FORMAT=json
-DSH_PERMISSION_MODE=read-only
-EOF
+# 模型 ID 与端点必须成对：按端点域名派生默认模型，避免「SiliconFlow 端点 + 官方模型 ID」。
+case "$DEEPSEEK_BASE_URL" in
+  *siliconflow*) DERIVED_MODEL="deepseek-ai/DeepSeek-V4-Flash" ;;
+  *api.deepseek.com*) DERIVED_MODEL="deepseek-v4-flash" ;;
+  *) DERIVED_MODEL="deepseek-v4-flash" ;;
+esac
+DSH_MODEL="${DSH_MODEL:-${OLD_MODEL:-$DERIVED_MODEL}}"
+
+# 拒绝含空白/换行/引号等字符的凭据，防止写 .env 时破坏格式
+safe_env_value() {
+  local name="$1" value="$2"
+  case "$value" in
+    *[[:space:]]*|*'"'*|*'`'*|*'$'*|*'\'*)
+      echo "ERROR: $name 含有空白或特殊字符（空白/引号/反引号/\$/反斜杠），请更换为安全字符集" >&2
+      exit 1
+      ;;
+  esac
+}
+safe_env_value DSH_API_TOKEN "$DSH_API_TOKEN"
+safe_env_value DEEPSEEK_API_KEY "$DEEPSEEK_API_KEY"
+
+# 逐行 printf 写入，避免 heredoc 展开凭据里的 $、反引号或反斜杠
+{
+  printf 'DSH_API_TOKEN=%s\n' "$DSH_API_TOKEN"
+  printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY"
+  printf 'DEEPSEEK_BASE_URL=%s\n' "$DEEPSEEK_BASE_URL"
+  printf 'DSH_MODEL=%s\n' "$DSH_MODEL"
+  printf 'DSH_AUTH_DISABLED=false\n'
+  printf 'DSH_LOG_FORMAT=json\n'
+  printf 'DSH_PERMISSION_MODE=read-only\n'
+} > .env
 chmod 600 .env
 echo "已写入生产 .env（TOKEN 来源=${TOKEN_SRC}，尾号 ${DSH_API_TOKEN: -4}；KEY 尾号 ${DEEPSEEK_API_KEY: -4}）"
+
+echo "==> [2.5/6] 模型端点探活（端点与模型 ID 是否成对）"
+if ! curl -fsS -m 10 -H "Authorization: Bearer ${DEEPSEEK_API_KEY}" "${DEEPSEEK_BASE_URL%/}/models" >/dev/null 2>&1; then
+  echo "❌ 模型端点探活失败：${DEEPSEEK_BASE_URL}（请检查 DEEPSEEK_API_KEY 是否与该端点匹配、DSH_MODEL=${DSH_MODEL} 是否为该端点提供的模型 ID）" >&2
+  exit 1
+fi
+echo "✅ 模型端点可访问：${DEEPSEEK_BASE_URL}（模型 ${DSH_MODEL}）"
 
 echo "==> [3/6] 构建并拉起服务（国内源加速，可用 ZT_PIP_INDEX_URL / ZT_APT_MIRROR 覆盖）"
 # 实测：国内服务器直连 pypi.org 单次索引请求约 12s，构建会卡死 10 分钟以上；
@@ -226,7 +255,8 @@ done
 if [[ $ready -eq 1 ]]; then
   echo "✅ 服务就绪：$(curl -fsS http://127.0.0.1:8000/readyz)"
 else
-  echo "❌ /readyz 未通过，请查看日志：docker compose logs --tail=80"
+  echo "❌ /readyz 未通过，请查看日志：docker compose logs --tail=80" >&2
+  exit 1
 fi
 
 echo "==> [5/6] 防火墙提示（这一步决定安全边界）"
@@ -269,8 +299,9 @@ fi
 echo ""
 echo "验证调用示例（走公网 HTTPS；令牌请在服务器上取，不要写进日志或聊天窗口）："
 echo "  TOKEN=\$(grep '^DSH_API_TOKEN=' $APP_DIR/.env | cut -d= -f2)"
-echo "  curl -H \"Authorization: Bearer \$TOKEN\" -X POST https://build.ztour.site/v1/travel-itinerary/turns \\"
+echo "  curl -H \"Authorization: Bearer \$TOKEN\" -X POST https://YOUR_DOMAIN/v1/travel-itinerary/turns \\"
 echo "    -d '{\"session_id\":null,\"message\":\"测试\",\"roadbook_format\":\"json\"}'"
+echo "  （YOUR_DOMAIN 替换为反代配置的业务域名）"
 echo ""
 echo "本次部署的调用令牌尾号：${DSH_API_TOKEN: -4}"
 echo "（完整值只保存在 $APP_DIR/.env，不回显到部署输出里）"

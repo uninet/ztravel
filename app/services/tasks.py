@@ -68,7 +68,11 @@ class TaskManager:
         self._records[record.task_id] = record
         self._persist(record)
         self._cleanup_expired()
-        asyncio.get_running_loop().create_task(self._execute(record, job))
+        task = asyncio.get_running_loop().create_task(self._execute(record, job))
+        self._running[record.task_id] = task
+        task.add_done_callback(
+            lambda _task, task_id=record.task_id: self._running.pop(task_id, None)
+        )
         return record
 
     async def _execute(
@@ -83,24 +87,49 @@ class TaskManager:
 
         from .progress import ProgressTranslator
 
-        translator = ProgressTranslator()
+        translator = ProgressTranslator(
+            web_search_available=self.settings.web_search_available
+        )
 
         def on_notification(notification: Any) -> None:
             from .streaming import _iter_events
 
+            changed = False
             for event in _iter_events(translator.consume(notification)):
                 if len(record.progress) < 200:
                     record.progress.append(event)
+                    changed = True
+            # Throttle progress persistence: at most once a second.
+            now = time.time()
+            if changed and now - getattr(record, "_last_progress_saved", 0.0) >= 1.0:
+                record._last_progress_saved = now  # type: ignore[attr-defined]
+                self._persist(record)
 
         try:
             result = await job(on_notification)
-            record.status = "completed"
-            record.result = result
         except asyncio.CancelledError:
-            record.status = "cancelled"
+            if record.status != "cancelled":
+                record.status = "cancelled"
+                record.updated_at = time.time()
+                self._persist(record)
+                metrics.tasks_total.inc((record.status,))
+            metrics.active_tasks.set((), self._running_count())
+            raise
         except Exception as exc:
+            if record.status == "cancelled":
+                # A cancel won the race; never overwrite the terminal state.
+                metrics.active_tasks.set((), self._running_count())
+                return
             record.status = "failed"
             record.error = str(exc) or exc.__class__.__name__
+        else:
+            if record.status == "cancelled":
+                # The job finished after cancel() already fixed the terminal state.
+                metrics.active_tasks.set((), self._running_count())
+                return
+            record.status = "completed"
+            record.result = result
+
         record.updated_at = time.time()
         self._persist(record)
         metrics.tasks_total.inc((record.status,))
@@ -129,6 +158,7 @@ class TaskManager:
             updated_at=row["updated_at"],
             result=_loads(row["result"]),
             error=row["error"],
+            progress=_loads(row["progress"]) or [],
         )
         self._records[task_id] = record
         return record
@@ -186,10 +216,11 @@ class TaskManager:
         conn = get_db(self.settings)
         conn.execute(
             "INSERT INTO tasks (task_id, session_id, status, message, roadbook_format,"
-            " created_at, updated_at, result, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " created_at, updated_at, result, error, progress)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(task_id) DO UPDATE SET status=excluded.status,"
             " updated_at=excluded.updated_at, result=excluded.result, error=excluded.error,"
-            " session_id=excluded.session_id",
+            " session_id=excluded.session_id, progress=excluded.progress",
             (
                 record.task_id,
                 record.session_id,
@@ -200,6 +231,7 @@ class TaskManager:
                 record.updated_at,
                 _dumps(record.result),
                 record.error,
+                _dumps(record.progress) if record.progress else None,
             ),
         )
         conn.commit()

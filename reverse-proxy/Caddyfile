@@ -1,4 +1,4 @@
-# ztravel HTTPS 反向代理（Caddy 2）— 知北旅行 · 轻量服务器 43.142.47.9
+# ztravel HTTPS 反向代理（Caddy 2）— 轻量服务器 YOUR_SERVER_IP
 #
 # 部署位置：/etc/caddy/Caddyfile
 # 生效命令：systemctl reload caddy   （首次为 systemctl enable --now caddy）
@@ -29,10 +29,10 @@
 {
 	# ACME 账户联系方式。用于接收 Let's Encrypt 到期与吊销通知。
 	# 填真实可收信邮箱。
-	email ops@ztour.site
+	email ops@example.com
 }
 
-build.ztour.site {
+YOUR_DOMAIN {
 	# ---------- 站点级安全响应头 ----------
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -98,10 +98,10 @@ build.ztour.site {
 }
 
 # ---------- 兜底：拒绝未匹配到本站的 Host ----------
-# Caddy 站点块默认只接受 Host 为 build.ztour.site 的请求；其余 Host 会落到这里。
+# Caddy 站点块默认只接受 Host 为 YOUR_DOMAIN 的请求；其余 Host 会落到这里。
 # 没有这个兜底块时，Caddy 返回空的 200（已实测），语义不清；
 # 有了它则明确返回 404，且不会打到后端。
-# 注意：本块不会触发额外的证书申请（实测 ACME 域名列表仍只有 build.ztour.site）。
+# 注意：本块不会触发额外的证书申请（实测 ACME 域名列表仍只有 YOUR_DOMAIN）。
 :443 {
 	respond "not found" 404
 }
@@ -127,5 +127,5 @@ build.ztour.site {
 #
 # 结论 5：catch-all 块不触发额外证书申请
 #   - 日志显示 automatic TLS certificate management domains 仍只有
-#     build.ztour.site 一项
+#     YOUR_DOMAIN 一项
 # ============================================================================
