@@ -88,3 +88,96 @@ def test_parse_day_without_title():
     result = parse_roadbook("### Day 3\n\n- 10:00 · 独立宫")
     assert result is not None
     assert result["days"] == [{"day": "Day 3", "title": None, "items": [{"time": "10:00", "text": "独立宫"}]}]
+
+
+def test_day_heading_with_keyword_in_title_stays_a_day():
+    markdown = """## 行程 Overview
+
+| 日期 | 城市 / 区域 | 今日安排 |
+|---|---|---|
+| Day 1 | 京都 | 清水寺 |
+
+### Day 1｜Overview 与清水寺
+
+- 09:00 · 清水寺
+- 12:00 · 午餐
+
+### Day 2｜Tips 与伏见稻荷
+
+- 10:00 · 伏见稻荷
+
+### Day 3｜出发前需要确认
+
+- 11:00 · 岚山
+"""
+    result = parse_roadbook(markdown)
+    assert result is not None
+    assert len(result["days"]) == 3
+    assert result["days"][0]["items"] == [
+        {"time": "09:00", "text": "清水寺"},
+        {"time": "12:00", "text": "午餐"},
+    ]
+    assert result["days"][1]["title"] == "Tips 与伏见稻荷"
+    assert result["days"][2]["title"] == "出发前需要确认"
+    assert result["tips"] == []
+    assert result["confirmations"] == []
+
+
+def test_day_heading_accepts_ascii_pipe_and_numbered_items_and_time_range():
+    markdown = """### Day 1 | 京都经典线
+
+1. 09:00-11:00 · 伏见稻荷大社
+2. 12:00 · 午餐
+"""
+    result = parse_roadbook(markdown)
+    assert result is not None
+    assert result["days"][0]["title"] == "京都经典线"
+    assert result["days"][0]["items"] == [
+        {"time": "09:00-11:00", "text": "伏见稻荷大社"},
+        {"time": "12:00", "text": "午餐"},
+    ]
+
+
+def test_invalid_time_and_full_width_digits():
+    markdown = """### Day 1｜测试
+
+- 25:99 · 不存在的时间
+- ０９：００ · 全角时间
+"""
+    result = parse_roadbook(markdown)
+    assert result is not None
+    assert result["days"][0]["items"][0] == {"time": None, "text": "25:99 · 不存在的时间"}
+    assert result["days"][0]["items"][1] == {"time": "09:00", "text": "全角时间"}
+
+
+def test_uppercase_day_header_row_is_not_a_data_row():
+    markdown = """## 行程 Overview
+
+| DAY | 城市 / 区域 | 今日安排 |
+|---|---|---|
+| Day 1 | 京都 | 清水寺 |
+"""
+    result = parse_roadbook(markdown)
+    assert result is not None
+    assert result["overview"] == [{"day": "Day 1", "region": "京都", "summary": "清水寺"}]
+
+
+def test_unparsed_lines_and_day_count_mismatch_emit_warnings():
+    markdown = """## 行程 Overview
+
+| 日期 | 城市 / 区域 | 今日安排 |
+|---|---|---|
+| Day 1 | 京都 | 清水寺 |
+| Day 2 | 大阪 | 道顿堀 |
+
+### Day 1｜京都
+
+- 09:00 · 清水寺
+
+这里是一段没有列表标记的说明文字
+"""
+    result = parse_roadbook(markdown)
+    assert result is not None
+    assert len(result["days"]) == 1
+    assert any("未能解析" in w for w in result["warnings"])
+    assert any("概览列出 2 天" in w for w in result["warnings"])
