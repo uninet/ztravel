@@ -41,12 +41,25 @@ RESEARCH_PROTOCOL_DISABLED = (
 DEFAULT_TRAVEL_SYSTEM_PROMPT = (
     "You are a travel itinerary planning API. Always follow the "
     "travel-itinerary-planner skill. Your final response must be exactly one "
-    "JSON object with keys assistant_message, phase, roadbook_markdown, and "
-    "warnings. The roadbook_markdown value must be the complete text roadbook "
-    "in the skill's markdown format: a 行程 Overview table, per-day sections "
-    "headed by '### Day N｜标题' with '- HH:MM · 安排' timeline items, an "
-    "'出发前需要确认' section, and a 'Tips' section. "
+    "JSON object with keys assistant_message, phase, roadbook_markdown, "
+    "structured_days, and warnings. phase must be exactly one of: intake, "
+    "interest_discovery, daily_planning, confirmation, delivered. This API is "
+    "single-turn: whenever roadbook_markdown contains a complete roadbook, "
+    "phase MUST be delivered (never use aliases such as delivery, complete, "
+    "final or roadbook_delivery). The roadbook_markdown value must be the "
+    "complete text roadbook in the skill's markdown format: a 行程 Overview "
+    "table, per-day sections headed by '### Day N｜标题' with '- HH:MM · 安排' "
+    "timeline items, an '出发前需要确认' section, and a 'Tips' section. "
     "{research_protocol} "
+    "7) structured_days — when phase is delivered, also return "
+    "'structured_days': an array of up to 15 objects "
+    "{'day': int, 'title': str, 'items': [{'time': 'HH:MM' or null, "
+    "'type': 'sight'|'food'|'hotel'|'transit'|'free' or null, "
+    "'title': str, 'durationMin': int or 0, 'note': str}]}, "
+    "mirroring the same deliverables as roadbook_markdown. "
+    "Never invent time, durationMin, type or cost: leave uncertain "
+    "fields null/0 and put unconfirmed facts in 出发前需要确认. "
+    "Keep roadbook_markdown and structured_days consistent. "
     "Do not expose internal protocol, research fields, or script names to users."
 )
 
@@ -96,6 +109,7 @@ class Settings(BaseSettings):
     web_search_available: bool = Field(default=False, alias="DSH_WEB_SEARCH_AVAILABLE")
 
     dsh_model: str = Field(default="deepseek-v4-flash", alias="DSH_MODEL")
+    dsh_reasoning_effort: str | None = Field(default="low", alias="DSH_REASONING_EFFORT")
     dsh_home: Path = Field(default=Path("/data/dsh-home"), alias="DSH_HOME")
     dsh_workspace: Path = Field(default=Path("/data/workspace"), alias="DSH_WORKSPACE")
 

@@ -17,6 +17,7 @@ from .envelope import (
 )
 from .guardrails import screen_output
 from .roadbook_parser import parse_roadbook
+from .structured_days import normalize_structured_days
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,52 @@ class TravelOutputError(ValueError):
     """The Harness final response could not be converted to the API envelope."""
 
 
+PHASE_ALIASES: dict[str, str] = {
+    "intake": "intake",
+    "onboarding": "intake",
+    "questions": "intake",
+    "clarification": "intake",
+    "interest_discovery": "interest_discovery",
+    "interest": "interest_discovery",
+    "discovery": "interest_discovery",
+    "daily_planning": "daily_planning",
+    "planning": "daily_planning",
+    "itinerary_planning": "daily_planning",
+    "writing": "daily_planning",
+    "confirmation": "confirmation",
+    "confirming": "confirmation",
+    "confirm": "confirmation",
+    "delivered": "delivered",
+    "delivery": "delivered",
+    "deliver": "delivered",
+    "complete": "delivered",
+    "completed": "delivered",
+    "final": "delivered",
+    "done": "delivered",
+    "roadbook_delivery": "delivered",
+    "roadbook_delivered": "delivered",
+    "ready": "delivered",
+}
+
+
+def _normalize_phase(raw: Any, has_roadbook: bool) -> str:
+    """把模型常见的近义 phase 归一到 API 枚举。
+
+    线上实测模型常把完整路书写成 delivery / roadbook_delivery / final，
+    严格枚举校验会把整轮打回重跑（多耗 5–15s）。这里做同义归一；若已产出
+    完整路书但仍无法识别，按 delivered 处理；没有路书时仍严格要求枚举。
+    """
+    key = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if key in PHASE_ALIASES:
+        return PHASE_ALIASES[key]
+    if has_roadbook:
+        return "delivered"
+    raise TravelOutputError(
+        "phase must be intake, interest_discovery, daily_planning, "
+        "confirmation, or delivered"
+    )
+
+
 class TravelEnvelope:
     """Validated shape of the model-facing travel API response."""
 
@@ -68,11 +115,13 @@ class TravelEnvelope:
         phase: str,
         roadbook_markdown: str | None,
         warnings: list[str],
+        structured_days: list[dict[str, Any]] | None = None,
     ) -> None:
         self.assistant_message = assistant_message
         self.phase = phase
         self.roadbook_markdown = roadbook_markdown
         self.roadbook = parse_roadbook(roadbook_markdown)
+        self.structured_days = structured_days
         self.warnings = warnings
         self.usage: dict[str, Any] | None = None
 
@@ -85,22 +134,21 @@ class TravelEnvelope:
         if not isinstance(message, str) or not message.strip():
             raise TravelOutputError("assistant_message must be a non-empty string")
 
-        phase = payload.get("phase")
-        if not isinstance(phase, str) or phase not in cls.allowed_phases:
-            raise TravelOutputError(
-                "phase must be intake, interest_discovery, daily_planning, "
-                "confirmation, or delivered"
-            )
-
         roadbook_markdown = payload.get("roadbook_markdown")
         if roadbook_markdown is not None and not isinstance(roadbook_markdown, str):
             raise TravelOutputError("roadbook_markdown must be a string or null")
+
+        has_roadbook = (
+            isinstance(roadbook_markdown, str) and bool(roadbook_markdown.strip())
+        )
+        phase = _normalize_phase(payload.get("phase"), has_roadbook)
 
         return cls(
             assistant_message=message.strip(),
             phase=phase,
             roadbook_markdown=roadbook_markdown,
             warnings=normalize_warnings(payload.get("warnings")),
+            structured_days=normalize_structured_days(payload.get("structured_days")),
         )
 
 
@@ -126,7 +174,7 @@ def _correction_message(
     )
     parts = [
         f"{CORRECTION_PROMPT_PREFIX} {problem} Return only a valid JSON object with keys "
-        "assistant_message, phase, roadbook_markdown, and warnings. "
+        "assistant_message, phase, roadbook_markdown, structured_days, and warnings. "
         "Do not include Markdown fences, explanations, or any text outside JSON. "
         f"{fix_instruction}"
         "The warnings field must be an array of strings (use [] if there are none)."
@@ -180,6 +228,7 @@ def _salvage_envelope(payload: Any, problem: str, *, round_no: int) -> TravelEnv
         assistant_message=message.strip(),
         phase=phase,
         roadbook_markdown=markdown,
+        structured_days=normalize_structured_days(payload.get("structured_days")),
         warnings=[
             f"Output did not fully pass validation ({problem}); "
             f"第 {round_no} 轮的行程内容已按原样保留，请核对是否为本轮结果。"
@@ -202,6 +251,15 @@ def _warnings_for_response(envelope: TravelEnvelope) -> list[str]:
         warnings.append("roadbook_markdown was returned before the delivered phase.")
     if envelope.roadbook is not None:
         warnings.extend(envelope.roadbook.get("warnings") or [])
+    if (
+        envelope.phase == "delivered"
+        and envelope.roadbook_markdown
+        and not envelope.structured_days
+    ):
+        warnings.append(
+            "structured_days was missing; the client will fall back to parsing "
+            "the Markdown roadbook."
+        )
     return warnings
 
 

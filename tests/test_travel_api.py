@@ -289,6 +289,25 @@ def test_travel_delivered_json_without_parseable_roadbook_is_502(client):
     assert response.status_code == 502
 
 
+def test_travel_delivered_json_with_structured_days_is_200_even_if_markdown_unparseable(client):
+    client.manager.next_response = json.dumps(travel_payload(
+        phase="delivered",
+        roadbook_markdown="随便一段没有路书结构的文字",
+        structured_days=[{"day": 1, "title": "京都", "items": [
+            {"time": "09:00", "type": "sight", "title": "清水寺", "durationMin": 90, "note": ""},
+        ]}],
+    ))
+    response = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "roadbook_format": "json"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["structured_days"][0]["items"][0]["title"] == "清水寺"
+    assert not any("structured_days was missing" in w for w in payload["warnings"])
+
+
 def test_correction_prompt_carries_original_request_and_regenerates_when_no_json(client):
     client.manager.next_response = [
         "not json at all",
