@@ -151,6 +151,7 @@ OLD_TOKEN="$(read_env DSH_API_TOKEN)"
 OLD_KEY="$(read_env DEEPSEEK_API_KEY)"
 OLD_BASE="$(read_env DEEPSEEK_BASE_URL)"
 OLD_MODEL="$(read_env DSH_MODEL)"
+OLD_WEB_SEARCH="$(read_env DSH_WEB_SEARCH_AVAILABLE)"
 
 TOKEN_SRC="继承既有"
 if [[ "$ROTATE_TOKEN" -eq 1 ]]; then
@@ -180,6 +181,8 @@ case "$DEEPSEEK_BASE_URL" in
   *) DERIVED_MODEL="deepseek-v4-flash" ;;
 esac
 DSH_MODEL="${DSH_MODEL:-${OLD_MODEL:-$DERIVED_MODEL}}"
+# Preserve (or explicitly pass) the web-verification switch across redeploys.
+DSH_WEB_SEARCH_AVAILABLE="${DSH_WEB_SEARCH_AVAILABLE:-${OLD_WEB_SEARCH:-false}}"
 
 # 拒绝含空白/换行/引号等字符的凭据，防止写 .env 时破坏格式
 safe_env_value() {
@@ -200,6 +203,7 @@ safe_env_value DEEPSEEK_API_KEY "$DEEPSEEK_API_KEY"
   printf 'DEEPSEEK_API_KEY=%s\n' "$DEEPSEEK_API_KEY"
   printf 'DEEPSEEK_BASE_URL=%s\n' "$DEEPSEEK_BASE_URL"
   printf 'DSH_MODEL=%s\n' "$DSH_MODEL"
+  printf 'DSH_WEB_SEARCH_AVAILABLE=%s\n' "$DSH_WEB_SEARCH_AVAILABLE"
   printf 'DSH_AUTH_DISABLED=false\n'
   printf 'DSH_LOG_FORMAT=json\n'
   printf 'DSH_PERMISSION_MODE=read-only\n'
