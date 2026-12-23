@@ -65,6 +65,7 @@ class SessionWorker:
         config = DeepSeekHarnessConfig(
             provider="deepseek-official",
             model=self.settings.dsh_model,
+            reasoning_effort=self.settings.dsh_reasoning_effort or None,
             max_tokens=self.settings.dsh_max_tokens,
             cwd=str(self._workspace()),
             dsh_home=str(self._dsh_home()),

@@ -87,7 +87,11 @@ def _roadbook_response(
     roadbook_markdown = envelope.roadbook_markdown
     if request.roadbook_format == "json":
         roadbook_markdown = None
-        if envelope.phase == "delivered" and roadbook is None:
+        if (
+            envelope.phase == "delivered"
+            and roadbook is None
+            and not getattr(envelope, "structured_days", None)
+        ):
             # A 200 with neither representation would be indistinguishable
             # from "nothing to deliver"; a delivered turn must carry usable
             # structured data when JSON was requested.
@@ -104,6 +108,7 @@ def _roadbook_response(
         roadbook_format=request.roadbook_format,
         roadbook=roadbook,
         roadbook_markdown=roadbook_markdown,
+        structured_days=getattr(envelope, "structured_days", None),
         warnings=envelope.warnings,
     )
 

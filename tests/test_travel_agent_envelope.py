@@ -98,8 +98,6 @@ def test_warnings_字段缺失时为空列表():
     [
         {"assistant_message": ""},
         {"assistant_message": 123},
-        {"phase": "not_a_phase"},
-        {"phase": None},
         {"roadbook_markdown": 123},
     ],
 )
@@ -116,6 +114,27 @@ def test_整个载荷不是对象时抛错():
 # --------------------------------------------------------------------------
 # run_travel_turn：纠正额度与保底路径
 # --------------------------------------------------------------------------
+
+
+def test_未知phase有完整路书时归一为delivered():
+    env = TravelEnvelope.from_payload(_payload(phase="weird_phase"))
+    assert env.phase == "delivered"
+
+
+def test_近义phase别名归一():
+    for alias, expected in (
+        ("delivery", "delivered"),
+        ("roadbook_delivery", "delivered"),
+        ("final", "delivered"),
+        ("writing", "daily_planning"),
+    ):
+        env = TravelEnvelope.from_payload(_payload(phase=alias))
+        assert env.phase == expected
+
+
+def test_无路书时非法phase仍然抛错():
+    with pytest.raises(TravelOutputError):
+        TravelEnvelope.from_payload(_payload(phase="weird_phase", roadbook_markdown=None))
 
 
 def test_第一次就合规():
@@ -140,26 +159,27 @@ def test_字符串形式的warnings不再让整条行程作废():
 def test_纠正额度是两次而不是一次():
     """原先只有 1 次纠正额度，被两个不同违规串行挤占就没有第二次机会。"""
     bad_json = "这不是 JSON"
-    bad_phase = _json(phase="weird_phase")
-    worker = _Worker(responses=[bad_json, bad_phase, _json()])
+    bad_field = _json(roadbook_markdown=123)
+    worker = _Worker(responses=[bad_json, bad_field, _json()])
     env = asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
     assert env.phase == "delivered"
     assert len(worker.calls) == 3, "首发 + 2 次纠正"
 
 
 def test_纠正提示里点名了出错的字段():
-    bad_phase = _json(phase="weird_phase")
-    worker = _Worker(responses=[bad_phase, _json()])
+    bad_field = _json(roadbook_markdown=123)
+    worker = _Worker(responses=[bad_field, _json()])
     asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
     assert len(worker.calls) >= 2
     correction = worker.calls[1]
-    assert "phase" in correction
+    assert "roadbook_markdown" in correction
     assert "warnings" in correction
+    assert "structured_days" in correction
 
 
 def test_最后仍不合规时保底救回路书():
     """三次都不合规，但路书一直在 → 不该整条丢弃。"""
-    bad = _json(phase="weird_phase")
+    bad = _json(assistant_message="")
     worker = _Worker(responses=[bad, bad, bad])
     env = asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
     assert env.roadbook_markdown, "路书该被保住"
@@ -200,8 +220,8 @@ def test_联网核验可用时不加未核实警告(monkeypatch):
 # --------------------------------------------------------------------------
 
 def test_salvage_never_rescues_a_stale_round():
-    bad_phase = _json(phase="weird_phase")
-    worker = _Worker(responses=[bad_phase, "not json at all", "still not json"])
+    bad_field = _json(assistant_message="")
+    worker = _Worker(responses=[bad_field, "not json at all", "still not json"])
     with pytest.raises(TravelOutputError):
         asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
     assert len(worker.calls) == 3
@@ -292,8 +312,8 @@ def test_non_numeric_usage_tokens_do_not_crash(monkeypatch):
 # --------------------------------------------------------------------------
 
 def test_salvage_never_rescues_a_stale_round():
-    bad_phase = _json(phase="weird_phase")
-    worker = _Worker(responses=[bad_phase, "not json at all", "still not json"])
+    bad_field = _json(assistant_message="")
+    worker = _Worker(responses=[bad_field, "not json at all", "still not json"])
     with pytest.raises(TravelOutputError):
         asyncio.run(run_travel_turn(worker, "帮我排成都两日"))
     assert len(worker.calls) == 3

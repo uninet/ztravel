@@ -43,4 +43,5 @@ class TravelTurnResponse(BaseModel):
     roadbook_format: RoadbookFormat
     roadbook: dict[str, Any] | None = None
     roadbook_markdown: str | None = None
+    structured_days: list[dict[str, Any]] | None = None
     warnings: list[str]

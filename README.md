@@ -12,7 +12,7 @@
 - 多轮旅行攻略规划；
 - 基于本地 `travel-itinerary-planner` skill；
 - 支持 SSE 进度流；
-- 支持结构化 `roadbook` JSON（由 Markdown 路书解析出的只读视图）；
+- 支持结构化输出：模型在 `delivered` 时同时输出 `structured_days`（逐日条目：时间/类型/标题/时长/备注，缺失字段留空不虚构），并保留 `roadbook`（由 Markdown 路书解析出的派生视图，作回退）；
 - 支持 Markdown 文字路书；
 - 可通过入参控制只返回 JSON、只返回 Markdown 或两者都返回；
 - 保存并可查询历史会话（可选按 `X-Session-Owner` 做归属隔离，见下）。

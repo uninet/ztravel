@@ -167,7 +167,8 @@ POST /v1/travel-itinerary/turns
 | `message` | string | 给用户展示的自然语言回复 |
 | `phase` | string | 当前规划阶段 |
 | `roadbook_format` | string | 本次请求选择的输出格式 |
-| `roadbook` | object | 从路书 Markdown 解析出的结构化数据（`intro/overview/days/confirmations/tips`，另含解析告警 `warnings`）；`roadbook_format=markdown` 或解析失败时不返回；`roadbook_format=json` 且 `phase=delivered` 无法解析时返回 502 |
+| `roadbook` | object | 从路书 Markdown 解析出的结构化数据（`intro/overview/days/confirmations/tips`，另含解析告警 `warnings`）；`roadbook_format=markdown` 或解析失败时不返回；`roadbook_format=json` 且 `phase=delivered` 时 `roadbook` 与 `structured_days` 都缺失则返回 502 |
+| `structured_days` | array | 可选。模型在 `delivered` 时直出的逐日结构化条目：`[{day, title, items:[{time,type,title,durationMin,note}]}]`；`time/type` 不确定时为 null、`durationMin` 缺失为 0（不虚构）；缺失时客户端应回退读取 `roadbook` |
 | `roadbook_markdown` | string | Markdown 路书；`roadbook_format=json` 或尚未生成时不返回 |
 | `warnings` | array[string] | 待确认、未核实或风险提示 |
 

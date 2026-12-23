@@ -21,6 +21,7 @@ services:
       TRAVEL_SKILL_ROOT: /app/skills
       TRAVEL_PATCH: /app/config/travel.patch.yml
       DSH_PERMISSION_MODE: read-only
+      DSH_REASONING_EFFORT: low
     volumes:
       - dsh-home:/data/dsh-home
       - workspace:/data/workspace
