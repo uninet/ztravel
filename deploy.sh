@@ -5,6 +5,7 @@
 # 前置：已把本 ztravel 目录整体传到服务器某路径（如 /opt/ztravel），再执行：
 #   bash /opt/ztravel/deploy.sh            # 交互确认后部署
 #   bash /opt/ztravel/deploy.sh --yes      # 跳过确认（自动化/CI 用）
+#   --write-caddyfile                      # 允许用仓库模板覆盖已存在的 /etc/caddy/Caddyfile（默认不覆盖）
 #
 # 设计要点（安全优先）：
 #   1) 绝不复用本地开发 .env（含 macOS 路径 + DSH_AUTH_DISABLED=true）。
@@ -29,11 +30,13 @@ cd "$APP_DIR"
 
 ROTATE_TOKEN=0
 ASSUME_YES=0
+WRITE_CADDYFILE=0
 for arg in "$@"; do
   case "$arg" in
     --yes) ASSUME_YES=1 ;;
     --rotate-token) ROTATE_TOKEN=1 ;;
-    *) echo "未知参数：$arg（可用：--yes --rotate-token）" >&2; exit 2 ;;
+    --write-caddyfile) WRITE_CADDYFILE=1 ;;
+    *) echo "未知参数：$arg（可用：--yes --rotate-token --write-caddyfile）" >&2; exit 2 ;;
   esac
 done
 
@@ -268,28 +271,34 @@ echo "    挂在公网明文通道上，任何能抓包或做中间人的一方�
 echo ""
 echo "==> [6/6] 反向代理（Caddy / HTTPS）"
 if command -v caddy >/dev/null 2>&1 && [[ -f "$APP_DIR/reverse-proxy/Caddyfile" ]]; then
-  install -m 0644 "$APP_DIR/reverse-proxy/Caddyfile" /etc/caddy/Caddyfile
-  if caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    # 首次安装时 Caddy 没在跑，reload 会失败，所以要分支处理
-    if systemctl is-active caddy >/dev/null 2>&1; then
-      systemctl reload caddy && echo "✅ Caddyfile 已安装并重载"
-    else
-      systemctl enable caddy >/dev/null 2>&1 && systemctl restart caddy && echo "✅ Caddyfile 已安装并启动"
+  if [[ -f /etc/caddy/Caddyfile && "$WRITE_CADDYFILE" -ne 1 ]]; then
+    echo "ℹ️ 检测到已有 /etc/caddy/Caddyfile：保留现有配置，不用仓库模板覆盖。"
+    echo "   仓库里的 reverse-proxy/Caddyfile 只是占位示例（YOUR_DOMAIN），手工改过的线上配置才是权威。"
+    echo "   确需覆盖请重跑并加 --write-caddyfile（覆盖前会自动备份 .bak-时间戳）。"
+    echo "   当前状态：$(systemctl is-active caddy 2>/dev/null || echo unknown)；409/443 监听：$(ss -lnt 2>/dev/null | grep -cE ':(80|443) ') 个"
+  else
+    if [[ -f /etc/caddy/Caddyfile ]]; then
+      cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)"
     fi
-    sleep 3
-    if ! systemctl is-active caddy >/dev/null 2>&1; then
-      echo "❌ Caddy 启动失败，日志：journalctl -u caddy -n 30 --no-pager"
+    install -m 0644 "$APP_DIR/reverse-proxy/Caddyfile" /etc/caddy/Caddyfile
+    if caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      # 首次安装时 Caddy 没在跑，reload 会失败，所以要分支处理
+      if systemctl is-active caddy >/dev/null 2>&1; then
+        systemctl reload caddy && echo "✅ Caddyfile 已安装并重载"
+      else
+        systemctl enable caddy >/dev/null 2>&1 && systemctl restart caddy && echo "✅ Caddyfile 已安装并启动"
+      fi
+      sleep 3
+      if ! systemctl is-active caddy >/dev/null 2>&1; then
+        echo "❌ Caddy 启动失败，日志：journalctl -u caddy -n 30 --no-pager"
+        exit 1
+      fi
+      echo "   已监听：$(ss -lnt 2>/dev/null | grep -cE ':(80|443) ') 个 80/443 端口"
+      echo "   ⚠️ 若证书尚未签下来：到云控制台防火墙放行 TCP 80 与 443，然后 systemctl restart caddy。"
+    else
+      echo "❌ Caddyfile 校验失败，未重载（当前 Caddy 仍在跑旧配置）"
       exit 1
     fi
-    # 证书签发依赖 80 端口能从公网访问（ACME HTTP-01 挑战）。
-    # 云防火墙没放行 80 时，Let's Encrypt 会直接报
-    # "Timeout during connect (likely firewall problem)"，证书永远签不下来。
-    # 这里主动检查并把该做的动作说清楚，别让人对着一个 failed 的服务干瞪眼。
-    echo "   已监听：$(ss -lnt 2>/dev/null | grep -cE ':(80|443) ') 个 80/443 端口"
-    echo "   ⚠️ 若证书尚未签下来：到云控制台防火墙放行 TCP 80 与 443，然后 systemctl restart caddy。"
-  else
-    echo "❌ Caddyfile 校验失败，未重载（当前 Caddy 仍在跑旧配置）"
-    exit 1
   fi
 else
   echo "⚠️ 未检测到 caddy 或 Caddyfile，跳过反代部署。"
