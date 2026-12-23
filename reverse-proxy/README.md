@@ -1,6 +1,6 @@
 # ztravel HTTPS 反代方案
 
-面向 43.142.47.9（腾讯云轻量，Debian 13 trixie）的落地手册。读完这一篇，能自己把反代装起来并验证通过。
+面向 YOUR_SERVER_IP（腾讯云轻量，Debian 13 trixie）的落地手册。读完这一篇，能自己把反代装起来并验证通过。
 
 ---
 
@@ -18,7 +18,7 @@
 
 ### ⚠️ 交付提示：本目录在父仓库的版本控制之外
 
-父仓库 `知北旅行` 的 `.gitignore` 第 19 行有 `ztravel/`，整棵目录不纳入父仓库跟踪。
+若本目录作为子目录放在其他仓库中，请确认父仓库的 `.gitignore` 没有把本目录整体排除。
 所以这三个文件：
 
 - **不会**出现在父仓库的 `git log` 里，也**不会**随父仓库的提交分发；
@@ -45,7 +45,7 @@
 - 部署脚本 `deploy.sh` 结束时会**把完整 Token 打印到 stdout**（`echo "  ${DSH_API_TOKEN}"`）。这行输出会进 `deploy.sh` 的执行日志、进 CI 日志、进任何重定向到文件的 `nohup` 输出。Token 一旦出现在日志里，TLS 保护不了它——攻击者不需要抓包，直接翻日志就行。
 - Token 尾号已经出现在交付记录 `24-ztravel服务器部署交付记录` 里，出现在本次交付给团队的对话里。**凡是写进文档的尾号，都是已经泄露的边角。**
 
-更要命的是：模型走的是付费通道（`DEEPSEEK_API_KEY`，硅基流动/DeepSeek 余额）。一个匿名可调用的付费模型接口，等于把钱包敞口开给全网。而 `DSH_RATE_LIMIT_PER_MINUTE` 默认 60 次/分钟——**限流是按 IP 的**（`app/routes/travel.py` 的 `_rate_limit` 用 `request.client.host` 做键），攻击者只要从多个 IP 出口轮换，就能把限流阈值直接乘以 N。
+更要命的是：模型走的是付费通道（`DEEPSEEK_API_KEY`，硅基流动/DeepSeek 余额）。一个匿名可调用的付费模型接口，等于把钱包敞口开给全网。而 `DSH_RATE_LIMIT_PER_MINUTE` 默认 60 次/分钟——限流按「调用令牌摘要 + 会话标识」分桶（见 `app/routes/travel.py` 的 `_rate_limit`），持有令牌的不同会话不会共享同一个桶；令牌本身泄露仍等于配额失守，需配合轮换。
 
 ### 只修鉴权，不修 TLS，会得到什么
 
@@ -87,7 +87,7 @@ TLS        → 防窃听：Token 不在链路上裸奔
 | 配置复杂度 | 一份文件读完 | 站点 + 证书 + 续期钩子，三处 |
 | 生态熟悉度 | 相对小众 | 资料多、排障路径长 |
 
-决定性因素是**续期**。Let's Encrypt 证书 90 天有效，续期失败会让 `build.ztour.site` 静默过期——对一个「当前不在主链路上、但要长期备着」的服务，这是典型的「没人盯着就烂掉」。Caddy 把这件事变成默认正确。
+决定性因素是**续期**。Let's Encrypt 证书 90 天有效，续期失败会让 `YOUR_DOMAIN` 静默过期——对一个「当前不在主链路上、但要长期备着」的服务，这是典型的「没人盯着就烂掉」。Caddy 把这件事变成默认正确。
 
 选择 nginx 的唯一实质理由：**服务器上已经装了 nginx**。本次实测服务器**没有** nginx（只有 Docker 26.1.5 + Compose v2.26.1），所以 Caddy 是更省事的选择。
 
@@ -158,8 +158,8 @@ curl -s -o /dev/null -w "local=%{http_code}\n" http://127.0.0.1:8000/readyz
 
 ```bash
 # 上传 Caddyfile 到服务器（本地执行）
-# scp /Users/yelon/WorkBuddy/知北旅行/ztravel/reverse-proxy/Caddyfile \
-#     root@43.142.47.9:/etc/caddy/Caddyfile
+# scp <本地项目目录>/reverse-proxy/Caddyfile \
+#     root@YOUR_SERVER_IP:/etc/caddy/Caddyfile
 
 # 服务器上执行
 caddy validate --config /etc/caddy/Caddyfile   # 语法预检，不动运行中的实例
@@ -174,16 +174,16 @@ systemctl status caddy --no-pager
 
 ```bash
 # 确认 80/443 从外网可达
-curl -sI -m 8 http://build.ztour.site | head -1
+curl -sI -m 8 http://YOUR_DOMAIN | head -1
 
 # 看 Caddy 日志里的 ACME 结果
 journalctl -u caddy -n 80 --no-pager | grep -iE "acme|certificate|error"
 
 # 确认 DNS 指向本机
-dig +short A build.ztour.site    # 期望 43.142.47.9
+dig +short A YOUR_DOMAIN    # 期望 YOUR_SERVER_IP
 ```
 
-DNS 侧确认：本次实测 `build.ztour.site` 的 NS 指向 DNSPod（`clam.dnspod.net` / `melon.dnspod.net`），A 记录已是 `43.142.47.9`，**解析本身没问题**，不需要动 DNS。超时纯粹是 80/443 没放行 + 没有服务在监听。
+DNS 侧确认：本次实测 `YOUR_DOMAIN` 的 NS 指向 DNSPod（`clam.dnspod.net` / `melon.dnspod.net`），A 记录已是 `YOUR_SERVER_IP`，**解析本身没问题**，不需要动 DNS。超时纯粹是 80/443 没放行 + 没有服务在监听。
 
 ---
 
@@ -194,51 +194,49 @@ DNS 侧确认：本次实测 `build.ztour.site` 的 NS 指向 DNSPod（`clam.dns
 ```bash
 # ── 1. 证书是否有效 ─────────────────────────────────
 # 看证书颁发对象与到期时间
-echo | openssl s_client -connect build.ztour.site:443 -servername build.ztour.site 2>/dev/null \
+echo | openssl s_client -connect YOUR_DOMAIN:443 -servername YOUR_DOMAIN 2>/dev/null \
   | openssl x509 -noout -subject -issuer -dates
 
-# 期望：subject 含 build.ztour.site，dates 里 notAfter 约 90 天后
+# 期望：subject 含 YOUR_DOMAIN，dates 里 notAfter 约 90 天后
 # TLS 1.2/1.3 都要能握手
-curl -sI -m 10 --tlsv1.2 --tls-max 1.2 https://build.ztour.site/ -o /dev/null -w "tls12=%{http_code}\n"
-curl -sI -m 10 --tlsv1.3 https://build.ztour.site/ -o /dev/null -w "tls13=%{http_code}\n"
+curl -sI -m 10 --tlsv1.2 --tls-max 1.2 https://YOUR_DOMAIN/ -o /dev/null -w "tls12=%{http_code}\n"
+curl -sI -m 10 --tlsv1.3 https://YOUR_DOMAIN/ -o /dev/null -w "tls13=%{http_code}\n"
 
 # ── 2. /readyz 返回 200 ─────────────────────────────
 # 走公网 HTTPS，验证整条链路
-curl -s -m 15 -o /dev/null -w "readyz=%{http_code}\n" https://build.ztour.site/readyz
+curl -s -m 15 -o /dev/null -w "readyz=%{http_code}\n" https://YOUR_DOMAIN/readyz
 
 # 看 7 项检查是否全 true
-curl -s -m 15 https://build.ztour.site/readyz | python3 -m json.tool
+curl -s -m 15 https://YOUR_DOMAIN/readyz | python3 -m json.tool
 
 # ── 3. 无 Token 必须 401 ────────────────────────────
 # 注意：/readyz 与 /healthz 不带鉴权也能过（它们在 health 路由上，没有挂
 # require_api_token）。要验鉴权必须打 /v1/** 下的受保护路径。
 curl -s -m 15 -o /dev/null -w "no_token=%{http_code}\n" \
-  -X POST https://build.ztour.site/v1/travel-itinerary/tasks \
-  -H "Content-Type: application/json" -d '{"session_id":null,"message":"ping"}'
+  "https://YOUR_DOMAIN/v1/sessions?namespace=travel"
 
 # 期望 401，响应体 {"detail":"Missing bearer token"}
 
 # 顺带确认反代的路径收敛生效
-curl -s -m 10 -o /dev/null -w "metrics=%{http_code}\n"    https://build.ztour.site/metrics
-curl -s -m 10 -o /dev/null -w "docs=%{http_code}\n"       https://build.ztour.site/docs
-curl -s -m 10 -o /dev/null -w "openapi=%{http_code}\n"     https://build.ztour.site/openapi.json
+curl -s -m 10 -o /dev/null -w "metrics=%{http_code}\n"    https://YOUR_DOMAIN/metrics
+curl -s -m 10 -o /dev/null -w "docs=%{http_code}\n"       https://YOUR_DOMAIN/docs
+curl -s -m 10 -o /dev/null -w "openapi=%{http_code}\n"     https://YOUR_DOMAIN/openapi.json
 # 期望三者都是 404
 
 # ── 4. 带 Token 必须 200 ────────────────────────────
 # Token 从服务器上的 .env 读，不落本地、不进命令行历史
 TOKEN=$(sudo grep '^DSH_API_TOKEN=' /opt/ztravel/.env | cut -d= -f2-)
 curl -s -m 20 -o /dev/null -w "with_token=%{http_code}\n" \
-  -X POST https://build.ztour.site/v1/travel-itinerary/tasks \
-  -H "Authorization: Bearer ${TOKEN}" \
-  -H "Content-Type: application/json" -d '{"session_id":null,"message":"ping"}'
+  "https://YOUR_DOMAIN/v1/sessions?namespace=travel" \
+  -H "Authorization: Bearer ${TOKEN}"
 unset TOKEN
 
 # 期望 200，返回 {"task_id":"...","status":"pending",...}
 
 # ── 5. 8000 已从公网收回 ────────────────────────────
 # 从本地机器执行（不是服务器上）
-nc -z -G 5 43.142.47.9 8000 && echo "FAIL: 8000 仍可公网直连" || echo "OK: 8000 已收回"
-curl -s -m 8 --noproxy '*' -o /dev/null -w "direct8000=%{http_code}\n" http://43.142.47.9:8000/readyz
+nc -z -G 5 YOUR_SERVER_IP 8000 && echo "FAIL: 8000 仍可公网直连" || echo "OK: 8000 已收回"
+curl -s -m 8 --noproxy '*' -o /dev/null -w "direct8000=%{http_code}\n" http://YOUR_SERVER_IP:8000/readyz
 # 期望：连接失败 / 超时
 ```
 
@@ -308,8 +306,8 @@ curl -s -m 8 --noproxy '*' -o /dev/null -w "direct8000=%{http_code}\n" http://43
 
 | 级别 | 项 | 说明 |
 |---|---|---|
-| P1 | `deploy.sh` 末尾把完整 Token 打到 stdout | 令牌会进部署日志。修法：改成只打印尾号 4 位（脚本里 `deploy.sh` 已有 `${DSH_API_TOKEN: -4}` 的用法，末尾那行 `echo "  ${DSH_API_TOKEN}"` 应删掉）。属应用侧改动，本次未执行 |
+| 已修 | `deploy.sh` 令牌输出 | 现仅打印尾号 4 位，不再回显完整令牌 |
 | P1 | Token 无过期、无轮换机制 | 泄露后只能手工 `openssl rand -hex 24` 重生成并同步客户端。建议加轮换流程 |
-| P2 | 限流键失真 | `app/routes/travel.py` 的 `_rate_limit` 用 `request.client.host` 做键。接反代后 uvicorn 看到的都是 `127.0.0.1`，限流会退化成「全局 60 次/分钟」，且真实来源 IP 丢失。修法见 `docs/ops-hardening.md` |
+| 已修 | 限流键失真 | `app/routes/travel.py` 的 `_rate_limit` 改为按「调用令牌摘要 + 会话标识」分桶（`DSH_RATE_LIMIT_PER_MINUTE` 默认 60/分钟），并给限流表加了最大键数淘汰（`DSH_RATE_LIMIT_MAX_KEYS`）。经反代/容器端口映射时不再退化成全站一个桶 |
 | P2 | 80 端口长期开放在公网 | ACME 校验需要。收敛办法是改用 DNS-01 挑战（`caddy-dns/dnspod` 插件）后可关 80，但插件需自编译，成本高于收益，本版不做 |
 | P3 | 单机无冗余 | 服务器宕机则反代与后端同时不可用。当前 ztravel 不在主链路上，影响可接受 |

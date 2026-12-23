@@ -32,6 +32,14 @@ GET /authz
 
 生产环境建议开启鉴权。
 
+### 会话归属（多用户部署）
+
+可选请求头 `X-Session-Owner: <用户或租户标识>`（`[A-Za-z0-9_.:@|-]{1,128}`）：
+
+- 首次使用某个 `session_id` 时把该会话绑定到该归属；其他归属再用同一 `session_id` 返回 `403`；
+- `/v1/sessions*` 带该头时只返回/允许操作本归属的会话，越权读取或删除按不存在处理（`404`）；
+- 服务端开启 `DSH_SESSION_OWNER_REQUIRED=true` 时，历史接口不带该头返回 `403`。
+
 ### 会话
 
 - `session_id` 必须是 UUID；
@@ -159,7 +167,7 @@ POST /v1/travel-itinerary/turns
 | `message` | string | 给用户展示的自然语言回复 |
 | `phase` | string | 当前规划阶段 |
 | `roadbook_format` | string | 本次请求选择的输出格式 |
-| `roadbook` | object | 从路书 Markdown 解析出的结构化数据（`intro/overview/days/confirmations/tips`）；`roadbook_format=markdown` 或解析失败时不返回 |
+| `roadbook` | object | 从路书 Markdown 解析出的结构化数据（`intro/overview/days/confirmations/tips`，另含解析告警 `warnings`）；`roadbook_format=markdown` 或解析失败时不返回；`roadbook_format=json` 且 `phase=delivered` 无法解析时返回 502 |
 | `roadbook_markdown` | string | Markdown 路书；`roadbook_format=json` 或尚未生成时不返回 |
 | `warnings` | array[string] | 待确认、未核实或风险提示 |
 
@@ -474,7 +482,7 @@ GET /v1/usage/summary
 GET /metrics
 ```
 
-Prometheus 文本格式，无需鉴权。核心指标：
+Prometheus 文本格式，应用层不校验令牌；部署时应由反代屏蔽公网访问（参考 `reverse-proxy/Caddyfile`）。`/internal/active-sessions` 需要 Bearer 令牌，`/authz` 保持匿名供登录前探测。核心指标：
 
 | 指标 | 类型 | 说明 |
 |---|---|---|
@@ -500,6 +508,7 @@ Prometheus 文本格式，无需鉴权。核心指标：
 | 404 | 会话或任务不存在 |
 | 413 | 输入超过 `MAX_INPUT_CHARS` |
 | 422 | 参数校验失败 |
+| 403 | 会话归属不匹配或缺少必需的 `X-Session-Owner` |
 | 429 | 超过最大活跃 session 数、限流或并发任务上限 |
 | 500 | 服务内部错误 |
 | 502 | DeepSeek Harness 或模型调用失败 |
@@ -514,7 +523,11 @@ Prometheus 文本格式，无需鉴权。核心指标：
 |---|---|---|
 | `DSH_REQUEST_TIMEOUT_SECONDS` | 300 | Harness 单轮超时 |
 | `DSH_RATE_LIMIT_ENABLED` | true | 是否启用限流 |
-| `DSH_RATE_LIMIT_PER_MINUTE` | 60 | 每 IP 每分钟请求数上限 |
+| `DSH_RATE_LIMIT_PER_MINUTE` | 60 | 每「令牌摘要 + 会话标识」桶每分钟请求数上限 |
+| `DSH_RATE_LIMIT_MAX_KEYS` | 10000 | 限流表最大键数，超出淘汰空闲键 |
+| `DSH_WEB_SEARCH_AVAILABLE` | false | 联网核验开关；关闭时系统提示禁用 web 调用且进度不出现「核验」步骤 |
+| `DSH_SESSION_OWNER_REQUIRED` | false | 为 true 时 `/v1/sessions*` 必须携带 `X-Session-Owner` |
+| `DSH_CORS_ORIGINS` | `*` | 允许的 CORS 来源（逗号分隔） |
 | `DSH_GUARDRAILS_ENABLED` | true | 是否启用输入/输出护栏 |
 | `DSH_MAX_CONCURRENT_TASKS` | 10 | 异步任务并发上限 |
 | `DSH_TASK_TTL_SECONDS` | 3600 | 已结束任务的保留时长 |
@@ -525,7 +538,7 @@ Prometheus 文本格式，无需鉴权。核心指标：
 
 ---
 
-## 6. 已移除接口
+## 9. 已移除接口
 
 以下通用对话接口已移除，请求会返回 `404`：
 
