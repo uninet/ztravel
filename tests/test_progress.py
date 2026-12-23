@@ -43,7 +43,7 @@ def test_turn_start_emits_intake_phase():
 
 
 def test_web_search_emits_researching_step_with_queries():
-    translator = ProgressTranslator()
+    translator = ProgressTranslator(web_search_available=True)
     translator.consume(sev("turn/start", {"turn": 1}))
     event = translator.consume(tool_call(
         "web_search",
@@ -61,7 +61,7 @@ def test_web_search_emits_researching_step_with_queries():
 
 
 def test_web_fetch_emits_verifying_step_with_host_only():
-    translator = ProgressTranslator()
+    translator = ProgressTranslator(web_search_available=True)
     translator.consume(sev("turn/start", {"turn": 1}))
     event = translator.consume(tool_call(
         "web_fetch",
@@ -125,7 +125,7 @@ def test_tool_result_content_is_never_forwarded():
 
 
 def test_invalid_arguments_fall_back_without_crashing():
-    translator = ProgressTranslator()
+    translator = ProgressTranslator(web_search_available=True)
     translator.consume(sev("turn/start", {"turn": 1}))
     event = translator.consume(tool_call("web_search", "not valid json {{"))
     assert event is not None
@@ -195,10 +195,34 @@ def test_turn_end_with_tools_emits_only_done():
 
 
 def test_step_no_increments_across_calls():
-    translator = ProgressTranslator()
+    translator = ProgressTranslator(web_search_available=True)
     translator.consume(sev("turn/start", {"turn": 1}))
     first = translator.consume(tool_call("web_search", json.dumps({"queries": ["a"]})))
     second = translator.consume(tool_call("web_fetch", json.dumps({"url": "https://x.com/"})))
     assert first["step_no"] == 1
     assert second["step_no"] == 2
     assert second["phase"] == "verifying"
+
+
+def test_web_fetch_without_verification_never_says_verified():
+    translator = ProgressTranslator(web_search_available=False)
+    translator.consume(sev("turn/start", {"turn": 1}))
+    translator.consume(tool_call("web_search", json.dumps({"queries": ["成都 攻略"]})))
+    event = translator.consume(tool_call("web_fetch", json.dumps({"url": "https://example.com/a"})))
+    assert event is not None
+    assert event["phase"] != "verifying"
+    assert "核验" not in event["label"].replace("未核验", "")
+    assert "未核验" in event["label"]
+    assert event["detail"] == "example.com"
+
+
+def test_web_fetch_without_verification_never_says_verified():
+    translator = ProgressTranslator(web_search_available=False)
+    translator.consume(sev("turn/start", {"turn": 1}))
+    translator.consume(tool_call("web_search", json.dumps({"queries": ["成都 攻略"]})))
+    event = translator.consume(tool_call("web_fetch", json.dumps({"url": "https://example.com/a"})))
+    assert event is not None
+    assert event["phase"] != "verifying"
+    assert "核验" not in event["label"].replace("未核验", "")
+    assert "未核验" in event["label"]
+    assert event["detail"] == "example.com"

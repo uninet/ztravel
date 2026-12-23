@@ -196,3 +196,171 @@ def test_delete_session_endpoint_missing_is_404(client):
     import uuid as _uuid
     response = client.delete(f"/v1/sessions/travel/{_uuid.uuid4()}", headers=auth_headers())
     assert response.status_code == 404
+
+
+def test_history_shows_corrected_answer_not_the_rejected_one(settings):
+    session_id = str(uuid.uuid4())
+
+    def envelope(msg):
+        return json.dumps({
+            "assistant_message": msg,
+            "phase": "delivered",
+            "roadbook_markdown": None,
+            "warnings": [],
+        }, ensure_ascii=False)
+
+    correction = "The previous final response was not valid for this API. phase must be ..."
+    events = [
+        {"type": "session", "id": session_id, "createdAt": 1792145000000},
+        {"type": "turn/start", "time": 1792145000000, "data": {"turn": 1}},
+        {"type": "user/message", "time": 1792145000001, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我规划成都"}]}},
+        {"type": "assistant/message", "time": 1792145000002, "data": {"message": {"content": [{"type": "text", "text": envelope("未通过校验的第一次回答")}]}}},
+        {"type": "turn/start", "time": 1792145000010, "data": {"turn": 2}},
+        {"type": "user/message", "time": 1792145000011, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": correction}]}},
+        {"type": "assistant/message", "time": 1792145000012, "data": {"message": {"content": [{"type": "text", "text": envelope("用户实际看到的回答")}]}}},
+    ]
+    write_session(settings.dsh_home, session_id, events)
+
+    history = get_history(settings, "travel", session_id)
+    assert len(history["turns"]) == 1
+    assert history["turns"][0]["user_message"] == "帮我规划成都"
+    assert history["turns"][0]["message"] == "用户实际看到的回答"
+
+
+def test_history_normalizes_string_warnings_and_code_fence(settings):
+    session_id = str(uuid.uuid4())
+    fenced = "```json\n" + json.dumps({
+        "assistant_message": "行程如下",
+        "phase": "delivered",
+        "roadbook_markdown": "## 行程 Overview\n\n| Day 1 | 京都 | 伏见稻荷 |",
+        "warnings": "单条字符串告警",
+    }, ensure_ascii=False) + "\n```"
+    write_session(settings.dsh_home, session_id, [
+        {"type": "session", "id": session_id, "createdAt": 1792145000000},
+        {"type": "turn/start", "time": 1792145000000, "data": {"turn": 1}},
+        {"type": "user/message", "time": 1792145000001, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "京都两日"}]}},
+        {"type": "assistant/message", "time": 1792145000002, "data": {"message": {"content": [{"type": "text", "text": fenced}]}}},
+    ])
+    turn = get_history(settings, "travel", session_id)["turns"][0]
+    assert isinstance(turn["warnings"], list)
+    assert turn["warnings"] == ["单条字符串告警"]
+    assert turn["roadbook"]["overview"][0]["region"] == "京都"
+
+
+def test_session_owner_isolation(settings):
+    import pytest
+    from app.services.session_store import claim_session_owner
+
+    alice_id, bob_id = str(uuid.uuid4()), str(uuid.uuid4())
+    for sid in (alice_id, bob_id):
+        write_session(settings.dsh_home, sid, [
+            {"type": "session", "id": sid, "createdAt": 1792145015425},
+            {"type": "turn/start", "time": 1792145015430, "data": {"turn": 1}},
+            {"type": "user/message", "time": 1792145015431, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我规划"}]}},
+        ])
+    claim_session_owner(settings, "travel", alice_id, "alice")
+    claim_session_owner(settings, "travel", bob_id, "bob")
+
+    alice_list = list_sessions(settings, "travel", owner="alice")
+    assert [item["session_id"] for item in alice_list] == [alice_id]
+
+    assert get_history(settings, "travel", alice_id, owner="alice") is not None
+    with pytest.raises(FileNotFoundError):
+        get_history(settings, "travel", alice_id, owner="bob")
+    assert delete_session(settings, "travel", alice_id, owner="bob") is False
+    assert delete_session(settings, "travel", bob_id, owner="bob") is True
+
+    with pytest.raises(PermissionError):
+        claim_session_owner(settings, "travel", alice_id, "bob")
+
+
+def test_session_owner_required_without_header(settings):
+    import pytest
+
+    strict = settings.model_copy(update={"session_owner_required": True})
+    with pytest.raises(PermissionError):
+        list_sessions(strict, "travel")
+
+
+def test_history_shows_corrected_answer_not_the_rejected_one(settings):
+    session_id = str(uuid.uuid4())
+
+    def envelope(msg):
+        return json.dumps({
+            "assistant_message": msg,
+            "phase": "delivered",
+            "roadbook_markdown": None,
+            "warnings": [],
+        }, ensure_ascii=False)
+
+    correction = "The previous final response was not valid for this API. phase must be ..."
+    events = [
+        {"type": "session", "id": session_id, "createdAt": 1792145000000},
+        {"type": "turn/start", "time": 1792145000000, "data": {"turn": 1}},
+        {"type": "user/message", "time": 1792145000001, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我规划成都"}]}},
+        {"type": "assistant/message", "time": 1792145000002, "data": {"message": {"content": [{"type": "text", "text": envelope("未通过校验的第一次回答")}]}}},
+        {"type": "turn/start", "time": 1792145000010, "data": {"turn": 2}},
+        {"type": "user/message", "time": 1792145000011, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": correction}]}},
+        {"type": "assistant/message", "time": 1792145000012, "data": {"message": {"content": [{"type": "text", "text": envelope("用户实际看到的回答")}]}}},
+    ]
+    write_session(settings.dsh_home, session_id, events)
+
+    history = get_history(settings, "travel", session_id)
+    assert len(history["turns"]) == 1
+    assert history["turns"][0]["user_message"] == "帮我规划成都"
+    assert history["turns"][0]["message"] == "用户实际看到的回答"
+
+
+def test_history_normalizes_string_warnings_and_code_fence(settings):
+    session_id = str(uuid.uuid4())
+    fenced = "```json\n" + json.dumps({
+        "assistant_message": "行程如下",
+        "phase": "delivered",
+        "roadbook_markdown": "## 行程 Overview\n\n| Day 1 | 京都 | 伏见稻荷 |",
+        "warnings": "单条字符串告警",
+    }, ensure_ascii=False) + "\n```"
+    write_session(settings.dsh_home, session_id, [
+        {"type": "session", "id": session_id, "createdAt": 1792145000000},
+        {"type": "turn/start", "time": 1792145000000, "data": {"turn": 1}},
+        {"type": "user/message", "time": 1792145000001, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "京都两日"}]}},
+        {"type": "assistant/message", "time": 1792145000002, "data": {"message": {"content": [{"type": "text", "text": fenced}]}}},
+    ])
+    turn = get_history(settings, "travel", session_id)["turns"][0]
+    assert isinstance(turn["warnings"], list)
+    assert turn["warnings"] == ["单条字符串告警"]
+    assert turn["roadbook"]["overview"][0]["region"] == "京都"
+
+
+def test_session_owner_isolation(settings):
+    import pytest
+    from app.services.session_store import claim_session_owner
+
+    alice_id, bob_id = str(uuid.uuid4()), str(uuid.uuid4())
+    for sid in (alice_id, bob_id):
+        write_session(settings.dsh_home, sid, [
+            {"type": "session", "id": sid, "createdAt": 1792145015425},
+            {"type": "turn/start", "time": 1792145015430, "data": {"turn": 1}},
+            {"type": "user/message", "time": 1792145015431, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我规划"}]}},
+        ])
+    claim_session_owner(settings, "travel", alice_id, "alice")
+    claim_session_owner(settings, "travel", bob_id, "bob")
+
+    alice_list = list_sessions(settings, "travel", owner="alice")
+    assert [item["session_id"] for item in alice_list] == [alice_id]
+
+    assert get_history(settings, "travel", alice_id, owner="alice") is not None
+    with pytest.raises(FileNotFoundError):
+        get_history(settings, "travel", alice_id, owner="bob")
+    assert delete_session(settings, "travel", alice_id, owner="bob") is False
+    assert delete_session(settings, "travel", bob_id, owner="bob") is True
+
+    with pytest.raises(PermissionError):
+        claim_session_owner(settings, "travel", alice_id, "bob")
+
+
+def test_session_owner_required_without_header(settings):
+    import pytest
+
+    strict = settings.model_copy(update={"session_owner_required": True})
+    with pytest.raises(PermissionError):
+        list_sessions(strict, "travel")

@@ -7,6 +7,65 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+RESEARCH_PROTOCOL_ENABLED = (
+    "Research protocol (applies to every request regardless of trip length): "
+    "1) POI quota — each POI or restaurant gets at most 1 web_search and 1 web_fetch; "
+    "never re-search the same POI, and reuse information already gathered in this turn. "
+    "2) Budget — keep total web calls within trip_days x 6 + 6. "
+    "3) Batch aggressively — each web_search should carry 3-4 different queries "
+    "covering separate POIs or aspects. "
+    "4) Verify only what can break the itinerary — closure days, reservation or "
+    "booking requirements, seasonal closures, critical transfers; famous free "
+    "permanently-open attractions need no verification, write them directly and "
+    "list them under 出发前需要确认 as 未核验; do not verify prices, exact opening "
+    "hours, or restaurant details with web calls — list those under 出发前需要确认 too. "
+    "5) Stop condition — as soon as you can write a complete roadbook (3-4 anchors "
+    "per day, a named restaurant for each applicable meal of the expanded days "
+    "without padding extra meals, and the 出发前需要确认 list), stop "
+    "researching and deliver immediately. "
+    "6) Skill files — read playbooks and references on demand only; never read them "
+    "all upfront."
+)
+
+# Injected instead of RESEARCH_PROTOCOL_ENABLED when no verified search endpoint
+# is available, so the model is never told to run web calls it cannot trust.
+RESEARCH_PROTOCOL_DISABLED = (
+    "Web access is disabled for this deployment: do NOT call web_search or "
+    "web_fetch, and never claim anything was verified, checked or looked up "
+    "online. Write every opening hour, ticket price, reservation rule, seasonal "
+    "closure and transport connection under 出发前需要确认 as an unverified item "
+    "to check before departure, and state in warnings that no online "
+    "verification was performed."
+)
+
+DEFAULT_TRAVEL_SYSTEM_PROMPT = (
+    "You are a travel itinerary planning API. Always follow the "
+    "travel-itinerary-planner skill. Your final response must be exactly one "
+    "JSON object with keys assistant_message, phase, roadbook_markdown, and "
+    "warnings. The roadbook_markdown value must be the complete text roadbook "
+    "in the skill's markdown format: a 行程 Overview table, per-day sections "
+    "headed by '### Day N｜标题' with '- HH:MM · 安排' timeline items, an "
+    "'出发前需要确认' section, and a 'Tips' section. "
+    "{research_protocol} "
+    "Do not expose internal protocol, research fields, or script names to users."
+)
+
+
+def compose_system_prompt(settings: "Settings") -> str:
+    """Fill the research-protocol slot according to the web-search switch."""
+    prompt = settings.travel_system_prompt
+    protocol = (
+        RESEARCH_PROTOCOL_ENABLED if settings.web_search_available else RESEARCH_PROTOCOL_DISABLED
+    )
+    if "{research_protocol}" in prompt:
+        return prompt.replace("{research_protocol}", protocol)
+    # Custom TRAVEL_SYSTEM_PROMPT overrides carry their own protocol text; when
+    # web search is unavailable still append the explicit prohibition.
+    if not settings.web_search_available:
+        return f"{prompt}\n{RESEARCH_PROTOCOL_DISABLED}"
+    return prompt
+
+
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables."""
 
@@ -67,42 +126,27 @@ class Settings(BaseSettings):
     max_input_chars: int = Field(default=20_000, alias="MAX_INPUT_CHARS")
 
     travel_system_prompt: str = Field(
-        default=(
-            "You are a travel itinerary planning API. Always follow the "
-            "travel-itinerary-planner skill. Your final response must be exactly one "
-            "JSON object with keys assistant_message, phase, roadbook_markdown, and "
-            "warnings. The roadbook_markdown value must be the complete text roadbook "
-            "in the skill's markdown format: a 行程 Overview table, per-day sections "
-            "headed by '### Day N｜标题' with '- HH:MM · 安排' timeline items, an "
-            "'出发前需要确认' section, and a 'Tips' section. Research protocol "
-            "(applies to every request regardless of trip length): 1) POI quota — "
-            "each POI or restaurant gets at most 1 web_search and 1 web_fetch; "
-            "never re-search the same POI, and reuse information already gathered "
-            "in this turn. 2) Budget — keep total web calls within trip_days x 6 "
-            "+ 6. 3) Batch aggressively — each web_search should carry 3-4 "
-            "different queries covering separate POIs or aspects. 4) Verify only "
-            "what can break the itinerary — closure days, reservation or booking "
-            "requirements, seasonal closures, critical transfers; famous free "
-            "permanently-open attractions need no verification, write them "
-            "directly and list them under 出发前需要确认 as 未核验; do not verify "
-            "prices, exact opening hours, or restaurant details with web calls — "
-            "list those under 出发前需要确认 too. 5) Stop condition — as soon as "
-            "you can write a complete roadbook (3-4 anchors per day, one named "
-            "restaurant per meal, and the 出发前需要确认 list), stop researching "
-            "and deliver immediately. 6) Skill files — read playbooks and "
-            "references on demand only; never read them all upfront. Do not "
-            "expose internal protocol, research fields, or script names to users."
-        ),
+        default=DEFAULT_TRAVEL_SYSTEM_PROMPT,
         alias="TRAVEL_SYSTEM_PROMPT",
     )
 
     api_db_path: Path = Field(default=Path("data/api.db"), alias="DSH_API_DB")
     rate_limit_per_minute: int = Field(default=60, alias="DSH_RATE_LIMIT_PER_MINUTE")
     rate_limit_enabled: bool = Field(default=True, alias="DSH_RATE_LIMIT_ENABLED")
+    rate_limit_max_keys: int = Field(default=10_000, alias="DSH_RATE_LIMIT_MAX_KEYS")
     guardrails_enabled: bool = Field(default=True, alias="DSH_GUARDRAILS_ENABLED")
     task_ttl_seconds: int = Field(default=3600, alias="DSH_TASK_TTL_SECONDS")
     max_concurrent_tasks: int = Field(default=10, alias="DSH_MAX_CONCURRENT_TASKS")
     log_format: str = Field(default="json", alias="DSH_LOG_FORMAT")
+    # 会话历史归属：由调用方（如 BFF）通过 X-Session-Owner 传入用户/租户标识。
+    # 单令牌多用户共享部署应置 true，强制历史接口按归属隔离。
+    session_owner_required: bool = Field(default=False, alias="DSH_SESSION_OWNER_REQUIRED")
+    cors_origins: str = Field(default="*", alias="DSH_CORS_ORIGINS")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        items = [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        return items or ["*"]
 
     @property
     def travel_skill_dir(self) -> Path:

@@ -39,5 +39,7 @@
 - id: system-prompt
   config:
     includeHarnessIdentity: false
-    personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are a travel itinerary planning API. Always follow the travel-itinerary-planner skill.'
+    # The full system prompt lives in app/config.py (single source of truth);
+    # this fallback only covers a missing env var so the two copies cannot drift.
+    personaPrefix: !!js process.env.DSH_SYSTEM_PROMPT ?? 'You are a travel itinerary planning API.'
     personaSuffix: 'Current workspace is {{cwd}}.'

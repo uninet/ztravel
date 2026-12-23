@@ -136,3 +136,181 @@ def test_concurrent_task_limit(settings):
         assert raised is True
 
     asyncio.run(scenario())
+
+
+def test_cancelled_task_is_not_overwritten_by_background_job(settings):
+    from app.services.tasks import TaskManager
+
+    async def scenario():
+        manager = TaskManager(settings)
+        started = asyncio.Event()
+
+        async def job(on_notification):
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                raise
+            return {"answer": "stale result"}
+
+        record = manager.submit("session-1", "msg", "both", job)
+        await asyncio.wait_for(started.wait(), timeout=2)
+        manager.cancel(record.task_id)
+        await asyncio.sleep(0.2)
+        fetched = manager.get(record.task_id)
+        assert fetched is not None
+        assert fetched.status == "cancelled"
+        assert fetched.result is None
+
+    asyncio.run(scenario())
+
+
+def test_task_progress_survives_manager_restart(client):
+    from types import SimpleNamespace
+
+    def notif(method, **payload):
+        return SimpleNamespace(method=method, payload=payload)
+
+    client.manager.next_response = travel_payload()
+    client.manager.next_notifications = [
+        notif("session.event", sessionId="s", event={"type": "turn/start", "data": {"turn": 1}}),
+    ]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "帮我规划成都一日游"},
+    )
+    task_id = submit.json()["task_id"]
+    _wait_for_status(client, task_id, {"completed"})
+
+    from app.services.tasks import get_task_manager, reset_task_manager
+
+    reset_task_manager()
+    record = get_task_manager(client.manager.settings).get(task_id)
+    assert record is not None
+    assert record.progress, "progress should be persisted and reloaded"
+
+
+def test_usage_record_links_to_task_id(client):
+    from types import SimpleNamespace
+
+    def notif(method, **payload):
+        return SimpleNamespace(method=method, payload=payload)
+
+    client.manager.next_response = travel_payload()
+    client.manager.next_notifications = [
+        notif(
+            "session.event",
+            sessionId="s",
+            event={
+                "type": "assistant/message",
+                "data": {"usage": {"inputTokens": 11, "outputTokens": 7, "totalTokens": 18}},
+            },
+        ),
+    ]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "帮我规划成都一日游"},
+    )
+    task_id = submit.json()["task_id"]
+    _wait_for_status(client, task_id, {"completed"})
+
+    from app.services.db import get_db
+
+    row = get_db(client.manager.settings).execute(
+        "SELECT task_id, total_tokens FROM usage WHERE session_id = ?",
+        (submit.json()["session_id"],),
+    ).fetchone()
+    assert row is not None
+    assert row["task_id"] == task_id
+    assert row["total_tokens"] == 18
+
+
+def test_cancelled_task_is_not_overwritten_by_background_job(settings):
+    from app.services.tasks import TaskManager
+
+    async def scenario():
+        manager = TaskManager(settings)
+        started = asyncio.Event()
+
+        async def job(on_notification):
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                raise
+            return {"answer": "stale result"}
+
+        record = manager.submit("session-1", "msg", "both", job)
+        await asyncio.wait_for(started.wait(), timeout=2)
+        manager.cancel(record.task_id)
+        await asyncio.sleep(0.2)
+        fetched = manager.get(record.task_id)
+        assert fetched is not None
+        assert fetched.status == "cancelled"
+        assert fetched.result is None
+
+    asyncio.run(scenario())
+
+
+def test_task_progress_survives_manager_restart(client):
+    from types import SimpleNamespace
+
+    def notif(method, **payload):
+        return SimpleNamespace(method=method, payload=payload)
+
+    client.manager.next_response = travel_payload()
+    client.manager.next_notifications = [
+        notif("session.event", sessionId="s", event={"type": "turn/start", "data": {"turn": 1}}),
+    ]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "帮我规划成都一日游"},
+    )
+    task_id = submit.json()["task_id"]
+    _wait_for_status(client, task_id, {"completed"})
+
+    from app.services.tasks import get_task_manager, reset_task_manager
+
+    reset_task_manager()
+    record = get_task_manager(client.manager.settings).get(task_id)
+    assert record is not None
+    assert record.progress, "progress should be persisted and reloaded"
+
+
+def test_usage_record_links_to_task_id(client):
+    from types import SimpleNamespace
+
+    def notif(method, **payload):
+        return SimpleNamespace(method=method, payload=payload)
+
+    client.manager.next_response = travel_payload()
+    client.manager.next_notifications = [
+        notif(
+            "session.event",
+            sessionId="s",
+            event={
+                "type": "assistant/message",
+                "data": {"usage": {"inputTokens": 11, "outputTokens": 7, "totalTokens": 18}},
+            },
+        ),
+    ]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "帮我规划成都一日游"},
+    )
+    task_id = submit.json()["task_id"]
+    _wait_for_status(client, task_id, {"completed"})
+
+    from app.services.db import get_db
+
+    row = get_db(client.manager.settings).execute(
+        "SELECT task_id, total_tokens FROM usage WHERE session_id = ?",
+        (submit.json()["session_id"],),
+    ).fetchone()
+    assert row is not None
+    assert row["task_id"] == task_id
+    assert row["total_tokens"] == 18

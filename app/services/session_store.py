@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,7 +12,8 @@ from typing import Any
 import zstandard
 
 from ..config import Settings
-from .travel_agent import CORRECTION_PROMPT_PREFIX
+from .db import get_db
+from .envelope import CORRECTION_PROMPT_PREFIX, extract_json_object, normalize_warnings
 from .roadbook_parser import parse_roadbook
 
 NAMESPACES = {"travel"}
@@ -139,7 +141,14 @@ def _summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
             current_turn = None
             return
 
-        if not _is_internal_correction(current_user):
+        if _is_internal_correction(current_user):
+            # Internal correction retry: the real user turn keeps its user text,
+            # but the answer the user actually saw is the corrected assistant
+            # output, so fold it into the previous real turn instead of dropping
+            # it (dropping kept the failed, invalid first answer in history).
+            if turns and current_assistant.strip():
+                turns[-1]["assistant_message"] = current_assistant
+        else:
             turns.append({
                 # Renumber sequentially so history only shows real user turns.
                 "turn": len(turns) + 1,
@@ -202,30 +211,93 @@ def _summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _travel_envelope(text: str) -> dict[str, Any]:
     try:
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            payload = json.loads(text[start:end + 1])
-            if isinstance(payload, dict) and "assistant_message" in payload:
-                markdown = payload.get("roadbook_markdown")
-                return {
-                    "message": payload.get("assistant_message") or text,
-                    "phase": payload.get("phase"),
-                    # Derive the structured roadbook from the stored markdown so
-                    # history always matches the live API response.
-                    "roadbook": parse_roadbook(markdown),
-                    "roadbook_markdown": markdown,
-                    "warnings": payload.get("warnings") or [],
-                }
-    except (json.JSONDecodeError, TypeError):
-        pass
+        payload = extract_json_object(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and "assistant_message" in payload:
+        markdown = payload.get("roadbook_markdown")
+        return {
+            "message": payload.get("assistant_message") or text,
+            "phase": payload.get("phase"),
+            # Derive the structured roadbook from the stored markdown so
+            # history always matches the live API response.
+            "roadbook": parse_roadbook(markdown if isinstance(markdown, str) else None),
+            "roadbook_markdown": markdown,
+            "warnings": normalize_warnings(payload.get("warnings")),
+        }
     return {"message": text, "phase": None, "roadbook": None, "roadbook_markdown": None, "warnings": []}
 
 
-def delete_session(settings: Settings, namespace: str, session_id: str) -> bool:
+def _owner_required(settings: Settings) -> bool:
+    return bool(getattr(settings, "session_owner_required", False))
+
+
+def claim_session_owner(
+    settings: Settings,
+    namespace: str,
+    session_id: str,
+    owner: str | None,
+) -> None:
+    """Bind a session to an owner (user/tenant id) on first use.
+
+    Raises PermissionError when ownership is required but missing, or when the
+    session already belongs to a different owner.
+    """
+    namespace = _safe_namespace(namespace)
+    session_id = _safe_session_id(session_id)
+    if not owner:
+        if _owner_required(settings):
+            raise PermissionError("X-Session-Owner is required")
+        return
+    conn = get_db(settings)
+    row = conn.execute(
+        "SELECT owner FROM session_owners WHERE namespace=? AND session_id=?",
+        (namespace, session_id),
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO session_owners (namespace, session_id, owner, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (namespace, session_id, owner, time.time()),
+        )
+        conn.commit()
+        return
+    if row["owner"] != owner:
+        raise PermissionError("session belongs to another owner")
+
+
+def session_owner_of(settings: Settings, namespace: str, session_id: str) -> str | None:
+    conn = get_db(settings)
+    row = conn.execute(
+        "SELECT owner FROM session_owners WHERE namespace=? AND session_id=?",
+        (namespace, session_id),
+    ).fetchone()
+    return row["owner"] if row is not None else None
+
+
+def _owned_session_ids(settings: Settings, namespace: str, owner: str) -> set[str]:
+    conn = get_db(settings)
+    rows = conn.execute(
+        "SELECT session_id FROM session_owners WHERE namespace=? AND owner=?",
+        (namespace, owner),
+    ).fetchall()
+    return {row["session_id"] for row in rows}
+
+
+def delete_session(
+    settings: Settings,
+    namespace: str,
+    session_id: str,
+    owner: str | None = None,
+) -> bool:
     """Delete a session's stored files. Returns True when a session existed."""
     namespace = _safe_namespace(namespace)
     session_id = _safe_session_id(session_id)
+    if owner is None:
+        if _owner_required(settings):
+            raise PermissionError("X-Session-Owner is required")
+    elif session_owner_of(settings, namespace, session_id) != owner:
+        return False
 
     path = _session_file(settings, namespace, session_id)
     if path is None:
@@ -239,8 +311,15 @@ def delete_session(settings: Settings, namespace: str, session_id: str) -> bool:
     return True
 
 
-def list_sessions(settings: Settings, namespace: str) -> list[dict[str, Any]]:
+def list_sessions(
+    settings: Settings,
+    namespace: str,
+    owner: str | None = None,
+) -> list[dict[str, Any]]:
     namespace = _safe_namespace(namespace)
+    if owner is None and _owner_required(settings):
+        raise PermissionError("X-Session-Owner is required")
+    owned = _owned_session_ids(settings, namespace, owner) if owner else None
     root = settings.dsh_home / namespace / "sessions"
     if not root.exists():
         return []
@@ -250,6 +329,8 @@ def list_sessions(settings: Settings, namespace: str) -> list[dict[str, Any]]:
     for pattern in ("**/session.v3.jsonl.zstd", "**/session.v3.jsonl"):
         for path in root.glob(pattern):
             session_id = path.parent.name
+            if owned is not None and session_id not in owned:
+                continue
             if session_id in seen or not _safe_session_id(session_id):
                 continue
             seen.add(session_id)
@@ -273,9 +354,19 @@ def list_sessions(settings: Settings, namespace: str) -> list[dict[str, Any]]:
     return items
 
 
-def get_history(settings: Settings, namespace: str, session_id: str) -> dict[str, Any]:
+def get_history(
+    settings: Settings,
+    namespace: str,
+    session_id: str,
+    owner: str | None = None,
+) -> dict[str, Any]:
     namespace = _safe_namespace(namespace)
     session_id = _safe_session_id(session_id)
+    if owner is None:
+        if _owner_required(settings):
+            raise PermissionError("X-Session-Owner is required")
+    elif session_owner_of(settings, namespace, session_id) != owner:
+        raise FileNotFoundError("session not found")
     path = _session_file(settings, namespace, session_id)
     if path is None:
         raise FileNotFoundError("session not found")

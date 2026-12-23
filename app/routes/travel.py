@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
-from ..deps import normalized_session_id, require_api_token, runtime_manager
+from ..deps import (
+    normalized_session_id,
+    require_api_token,
+    runtime_manager,
+    session_owner,
+)
 from ..runtime.manager import RuntimeManager, SessionLimitError
 from ..schemas.travel import TravelTurnRequest, TravelTurnResponse
 from ..services import guardrails, metrics
 from ..services.breaker import CircuitOpenError
 from ..services.ratelimit import get_limiter
+from ..services.session_store import claim_session_owner
 from ..services.tasks import get_task_manager
 from ..services.travel_agent import TravelOutputError, phase_literal, run_travel_turn
 from ..services.usage import record_turn_usage
@@ -15,9 +24,24 @@ from ..services.usage import record_turn_usage
 router = APIRouter(dependencies=[Depends(require_api_token)])
 
 
-async def _rate_limit(request: Request) -> None:
+def _rate_limit(request: Request, session_id: str | None = None) -> None:
+    """Rate limit per calling token, not per socket address.
+
+    Behind a reverse proxy (and especially inside Docker with port mapping) the
+    client address is the gateway for every caller, so IP-keyed limits collapse
+    to one global bucket. Keying on a digest of the bearer token keeps
+    multi-token deployments independent; a session id (when supplied) further
+    splits one token's traffic so a single chatty session cannot starve the rest.
+    """
     limiter = get_limiter()
-    key = request.client.host if request.client else "unknown"
+    authorization = request.headers.get("authorization", "")
+    if authorization:
+        token_key = hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:16]
+    else:
+        token_key = "anonymous"
+    host = request.client.host if request.client else "unknown"
+    scope = (session_id or "-")[:64]
+    key = f"{token_key}:{host}:{scope}"
     if not limiter.allow(key):
         metrics.rate_limited_total.inc()
         raise HTTPException(
@@ -25,6 +49,16 @@ async def _rate_limit(request: Request) -> None:
             detail="请求过于频繁，请稍后重试",
             headers={"Retry-After": "60"},
         )
+
+
+def _claim_session(manager: RuntimeManager, session_id: str, owner: str | None) -> None:
+    try:
+        claim_session_owner(manager.settings, "travel", session_id, owner)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
 
 
 def _guard_message(request: TravelTurnRequest) -> None:
@@ -53,6 +87,13 @@ def _roadbook_response(
     roadbook_markdown = envelope.roadbook_markdown
     if request.roadbook_format == "json":
         roadbook_markdown = None
+        if envelope.phase == "delivered" and roadbook is None:
+            # A 200 with neither representation would be indistinguishable
+            # from "nothing to deliver"; a delivered turn must carry usable
+            # structured data when JSON was requested.
+            raise TravelOutputError(
+                "structured roadbook is unavailable for roadbook_format=json"
+            )
     elif request.roadbook_format == "markdown":
         roadbook = None
 
@@ -72,10 +113,17 @@ async def _execute_turn(
     session_id: str,
     request: TravelTurnRequest,
     on_notification=None,
+    *,
+    task_id: str | None = None,
 ) -> TravelTurnResponse:
     worker = manager.get_worker("travel", session_id)
     try:
         envelope = await run_travel_turn(worker, request.message, on_notification=on_notification)
+    except asyncio.CancelledError:
+        # The caller cancelled the turn: release the worker only after the run
+        # has actually unwound, never while it is still executing.
+        await manager.close_session("travel", session_id)
+        raise
     except CircuitOpenError:
         raise
     except SessionLimitError:
@@ -89,7 +137,7 @@ async def _execute_turn(
     except Exception:
         await manager.close_session("travel", session_id)
         raise
-    record_turn_usage(manager.settings, session_id, None, envelope.usage)
+    record_turn_usage(manager.settings, session_id, task_id, envelope.usage)
     return _roadbook_response(session_id, request, envelope)
 
 
@@ -118,15 +166,18 @@ def _http_error(exc: Exception) -> HTTPException:
     "/v1/travel-itinerary/turns",
     response_model=TravelTurnResponse,
     response_model_exclude_none=True,
-    dependencies=[Depends(_rate_limit)],
 )
 async def create_travel_turn(
     request: TravelTurnRequest,
+    http_request: Request,
     manager: RuntimeManager = Depends(runtime_manager),
+    owner: str | None = Depends(session_owner),
 ) -> TravelTurnResponse:
+    _rate_limit(http_request, request.session_id)
     _check_length(request, manager)
     _guard_message(request)
     session_id = normalized_session_id(request.session_id)
+    _claim_session(manager, session_id, owner)
     try:
         return await _execute_turn(manager, session_id, request)
     except (SessionLimitError, CircuitOpenError, TravelOutputError, TimeoutError) as exc:
@@ -135,17 +186,18 @@ async def create_travel_turn(
         raise _http_error(exc) from exc
 
 
-@router.post(
-    "/v1/travel-itinerary/turns/stream",
-    dependencies=[Depends(_rate_limit)],
-)
+@router.post("/v1/travel-itinerary/turns/stream")
 async def stream_travel_turn(
     request: TravelTurnRequest,
+    http_request: Request,
     manager: RuntimeManager = Depends(runtime_manager),
+    owner: str | None = Depends(session_owner),
 ):
+    _rate_limit(http_request, request.session_id)
     _check_length(request, manager)
     _guard_message(request)
     session_id = normalized_session_id(request.session_id)
+    _claim_session(manager, session_id, owner)
     get_task_manager(manager.settings)  # ensure initialized
 
     from ..services.streaming import event_stream
@@ -157,24 +209,33 @@ async def stream_travel_turn(
         run_coro,
         lambda response: response.model_dump(exclude_none=True),
         on_interrupt=lambda: manager.close_session("travel", session_id),
+        web_search_available=manager.settings.web_search_available,
     )
 
 
-@router.post(
-    "/v1/travel-itinerary/turns/async",
-    dependencies=[Depends(_rate_limit)],
-)
+@router.post("/v1/travel-itinerary/turns/async")
 async def create_async_travel_turn(
     request: TravelTurnRequest,
+    http_request: Request,
     manager: RuntimeManager = Depends(runtime_manager),
+    owner: str | None = Depends(session_owner),
 ):
+    _rate_limit(http_request, request.session_id)
     _check_length(request, manager)
     _guard_message(request)
     session_id = normalized_session_id(request.session_id)
+    _claim_session(manager, session_id, owner)
     task_manager = get_task_manager(manager.settings)
+    holder: dict[str, str | None] = {"task_id": None}
 
     async def job(on_notification) -> dict[str, object]:
-        response = await _execute_turn(manager, session_id, request, on_notification)
+        response = await _execute_turn(
+            manager,
+            session_id,
+            request,
+            on_notification,
+            task_id=holder["task_id"],
+        )
         return response.model_dump(exclude_none=True)
 
     try:
@@ -184,6 +245,7 @@ async def create_async_travel_turn(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
+    holder["task_id"] = record.task_id
     return {
         "task_id": record.task_id,
         "status": record.status,
@@ -217,6 +279,6 @@ async def cancel_async_turn(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Task is already {record.status}",
         )
-    if record.session_id:
-        await manager.close_session("travel", record.session_id)
+    # The worker is closed by _execute_turn when the cancelled coroutine is
+    # actually unwound; closing it here would tear down a worker still in use.
     return {"task_id": record.task_id, "status": record.status, "cancelled": True}

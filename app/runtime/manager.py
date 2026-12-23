@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import anyio.to_thread
 
-from ..config import Settings
+from ..config import Settings, compose_system_prompt
 
 if TYPE_CHECKING:
     from deepseek_harness import DeepSeekHarness, Notification, RunResult
@@ -208,7 +208,7 @@ class RuntimeManager:
             namespace=namespace,
             profile="sdk",
             patch=self.settings.travel_patch,
-            system_prompt=self.settings.travel_system_prompt,
+            system_prompt=compose_system_prompt(self.settings),
         )
 
     def get_worker(self, namespace: str, session_id: str) -> SessionWorker:

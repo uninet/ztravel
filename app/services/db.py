@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     result TEXT,
-    error TEXT
+    error TEXT,
+    progress TEXT
 );
 CREATE TABLE IF NOT EXISTS usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,6 +33,13 @@ CREATE TABLE IF NOT EXISTS usage (
     web_calls INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts);
+CREATE TABLE IF NOT EXISTS session_owners (
+    namespace TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (namespace, session_id)
+);
 """
 
 
@@ -45,8 +53,17 @@ def get_db(settings: Settings) -> sqlite3.Connection:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
+            _migrate(conn)
             _conn = conn
         return _conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after a database was first created."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    if "progress" not in columns:
+        conn.execute("ALTER TABLE tasks ADD COLUMN progress TEXT")
+        conn.commit()
 
 
 def reset_db() -> None:

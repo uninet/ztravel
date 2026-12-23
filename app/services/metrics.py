@@ -86,6 +86,11 @@ class Registry:
                     for bucket, count in bucket_counts.items():
                         pair_text = _label_text(label_pairs + [("le", _format_float(bucket))])
                         lines.append(f"{metric.name}_bucket{pair_text} {count}")
+                    inf_pairs = label_pairs + [("le", "+Inf")]
+                    lines.append(
+                        f"{metric.name}_bucket{_label_text(inf_pairs)} "
+                        f"{metric.totals.get(labels, 0)}"
+                    )
                     pair_text = _label_text(label_pairs)
                     lines.append(f"{metric.name}_sum{pair_text} {_format_float(metric.sums.get(labels, 0.0))}")
                     lines.append(f"{metric.name}_count{pair_text} {metric.totals.get(labels, 0)}")
@@ -100,10 +105,16 @@ def _format_float(value: float) -> str:
     return f"{value:g}"
 
 
+def _escape_label_value(value: Any) -> str:
+    """Escape a Prometheus label value: backslash, double quote, newline."""
+    text = str(value)
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
 def _label_text(pairs: list[tuple[str, str]]) -> str:
     if not pairs:
         return ""
-    inner = ",".join(f'{name}="{value}"' for name, value in pairs)
+    inner = ",".join(f'{name}="{_escape_label_value(value)}"' for name, value in pairs)
     return "{" + inner + "}"
 
 

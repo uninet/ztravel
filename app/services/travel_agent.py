@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 from typing import Any
@@ -9,7 +8,13 @@ from typing import Any
 from ..config import get_settings
 from ..runtime.manager import SessionWorker
 from ..schemas.travel import TravelPhase
-from .breaker import get_breaker
+from .breaker import CircuitOpenError, get_breaker
+from .envelope import (
+    CORRECTION_PROMPT_PREFIX,
+    EnvelopeParseError,
+    extract_json_object,
+    normalize_warnings,
+)
 from .guardrails import screen_output
 from .roadbook_parser import parse_roadbook
 
@@ -25,14 +30,24 @@ WEB_SEARCH_UNAVAILABLE_NOTE = (
     "请直接写明「需出行前自行核实」，并在 warnings 中说明联网核验未生效。]"
 )
 
+# 无联网模式下的研究协议：替换掉「按配额做 web 调用」的那套指令。
+NO_WEB_RESEARCH_PROTOCOL = (
+    "Web access is disabled for this deployment: do NOT call web_search or "
+    "web_fetch. Never claim anything was verified, checked or looked up online. "
+    "Write all opening hours, ticket prices, reservation rules, seasonal closures "
+    "and transport connections under 出发前需要确认 as unverified items to check "
+    "before departure. Everything else follows the same roadbook format rules."
+)
+
+# 联网核验实际不可用时的对外警示。保留英文括注，兼容既有下游关键词识别。
+WEB_SEARCH_UNAVAILABLE_WARNING = (
+    "本次未进行联网核验：开放时间、门票、预约要求、季节关闭与交通接驳均待出行前自行确认。"
+    "（Web research/verification was NOT performed in this session.）"
+)
+
 
 class TravelOutputError(ValueError):
     """The Harness final response could not be converted to the API envelope."""
-
-
-# Prefix shared with the session store so internal correction retries can be
-# distinguished from real user turns and excluded from history.
-CORRECTION_PROMPT_PREFIX = "The previous final response was not valid for this API."
 
 
 class TravelEnvelope:
@@ -81,72 +96,47 @@ class TravelEnvelope:
         if roadbook_markdown is not None and not isinstance(roadbook_markdown, str):
             raise TravelOutputError("roadbook_markdown must be a string or null")
 
-        # warnings is advisory metadata, not a required output field. It was
-        # previously validated with the same strictness as assistant_message,
-        # using payload.get("warnings", []) — but that default only applies
-        # when the key is absent. When the model writes "warnings": null it
-        # becomes None, and when it writes a single string it becomes a str;
-        # both raise, and a 1461-character, already-complete itinerary gets
-        # thrown away along with it.
-        # Now: None → [], a string → a single-element list, other non-list
-        # types → [], and non-string entries are discarded individually.
-        raw_warnings = payload.get("warnings")
-        if raw_warnings is None:
-            raw_warnings = []
-        elif isinstance(raw_warnings, str):
-            raw_warnings = [raw_warnings]
-        elif not isinstance(raw_warnings, list):
-            raw_warnings = []
-        warnings = [
-            item.strip()
-            for item in raw_warnings
-            if isinstance(item, str) and item.strip()
-        ]
-
         return cls(
             assistant_message=message.strip(),
             phase=phase,
             roadbook_markdown=roadbook_markdown,
-            warnings=warnings,
+            warnings=normalize_warnings(payload.get("warnings")),
         )
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        first_newline = cleaned.find("\n")
-        if first_newline >= 0:
-            cleaned = cleaned[first_newline + 1 :]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
-        cleaned = cleaned.strip()
-
-    start = cleaned.find("{")
-    if start < 0:
-        raise TravelOutputError("No JSON object was found")
-    end = cleaned.rfind("}")
-    if end <= start:
-        raise TravelOutputError("JSON object was not closed")
-
     try:
-        payload = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise TravelOutputError(f"Invalid JSON: {exc.msg}") from exc
-    if not isinstance(payload, dict):
-        raise TravelOutputError("Response is not a JSON object")
-    return payload
+        return extract_json_object(text)
+    except EnvelopeParseError as exc:
+        raise TravelOutputError(str(exc)) from exc
 
 
-def _correction_message(problem: str) -> str:
-    return (
-        f"{CORRECTION_PROMPT_PREFIX} "
-        f"{problem} Return only a valid JSON object with keys "
-        'assistant_message, phase, roadbook_markdown, and warnings. '
-        "Do not include Markdown fences, explanations, or any text outside JSON. "
+def _correction_message(
+    problem: str,
+    original_message: str = "",
+    *,
+    had_payload: bool = True,
+) -> str:
+    fix_instruction = (
         "Fix only the field named in the error above and keep the other fields "
         "exactly as they were; do not rewrite the itinerary. "
-        "The warnings field must be an array of strings (use [] if there are none)."
+        if had_payload
+        else "There was no valid JSON object to patch: regenerate the complete "
+        "JSON object for the user's request below. "
     )
+    parts = [
+        f"{CORRECTION_PROMPT_PREFIX} {problem} Return only a valid JSON object with keys "
+        "assistant_message, phase, roadbook_markdown, and warnings. "
+        "Do not include Markdown fences, explanations, or any text outside JSON. "
+        f"{fix_instruction}"
+        "The warnings field must be an array of strings (use [] if there are none)."
+    ]
+    if original_message.strip():
+        snippet = original_message.strip()
+        if len(snippet) > 500:
+            snippet = snippet[:500] + "…"
+        parts.append(f"The user's original request was: {snippet}")
+    return " ".join(parts)
 
 
 def _log_failed_output(result: Any, problem: str) -> None:
@@ -166,12 +156,11 @@ def _log_failed_output(result: Any, problem: str) -> None:
     )
 
 
-def _salvage_envelope(payload: Any, problem: str) -> TravelEnvelope | None:
-    """最后一轮纠正仍不合规时，尽量保住已经产出的路书。
+def _salvage_envelope(payload: Any, problem: str, *, round_no: int) -> TravelEnvelope | None:
+    """最后一轮纠正仍不合规时，尽量保住本轮已经产出的路书。
 
-    原先这条路径是「整条丢弃」——路书明明已经完整生成（实测 1461 字），
-    却因为一个元数据字段的格式问题被扔掉，用户看到的是一句「生成失败」。
-    这里只做降级保底：roadbook_markdown 缺失时救不回来，返回 None 走原来的抛错路径。
+    只接受「本轮」解析成功的 payload（由调用方在每轮开头重置）；路书缺失
+    时救不回来，返回 None 走原来的抛错路径。
     """
     if not isinstance(payload, dict):
         return None
@@ -193,7 +182,7 @@ def _salvage_envelope(payload: Any, problem: str) -> TravelEnvelope | None:
         roadbook_markdown=markdown,
         warnings=[
             f"Output did not fully pass validation ({problem}); "
-            "the itinerary itself was kept as-is."
+            f"第 {round_no} 轮的行程内容已按原样保留，请核对是否为本轮结果。"
         ],
     )
 
@@ -202,9 +191,17 @@ def _warnings_for_response(envelope: TravelEnvelope) -> list[str]:
     warnings = list(envelope.warnings)
     warnings.extend(screen_output(envelope.assistant_message, envelope.roadbook_markdown))
     if envelope.phase == "delivered" and not envelope.roadbook_markdown:
-        warnings.append("The delivered phase is missing roadbook_markdown.")
+        warnings.append(
+            "The delivered phase is missing roadbook_markdown; 本次交付没有可渲染的路书。"
+        )
+    if envelope.phase == "delivered" and envelope.roadbook is None:
+        warnings.append(
+            "路书结构解析失败：roadbook_markdown 存在但无法识别为结构化行程，结构化数据不可用。"
+        )
     if envelope.phase != "delivered" and envelope.roadbook_markdown:
         warnings.append("roadbook_markdown was returned before the delivered phase.")
+    if envelope.roadbook is not None:
+        warnings.extend(envelope.roadbook.get("warnings") or [])
     return warnings
 
 
@@ -227,6 +224,16 @@ def _web_search_available() -> bool:
     except Exception:  # 配置异常时不能把「不可用」误判成「可用」
         logger.warning("cannot read web_search_available; treating web search as unavailable")
         return False
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        try:
+            return int(float(value))
+        except (TypeError, ValueError):
+            return 0
 
 
 def _new_usage() -> dict[str, Any]:
@@ -255,10 +262,10 @@ def _notification_watcher(on_notification, usage: dict[str, Any]):
         if event.get("type") == "assistant/message":
             usage_data = data.get("usage")
             if isinstance(usage_data, dict):
-                usage["input_tokens"] += int(usage_data.get("inputTokens", 0) or 0)
-                usage["output_tokens"] += int(usage_data.get("outputTokens", 0) or 0)
-                usage["reasoning_tokens"] += int(usage_data.get("reasoningTokens", 0) or 0)
-                usage["total_tokens"] += int(usage_data.get("totalTokens", 0) or 0)
+                usage["input_tokens"] += _safe_int(usage_data.get("inputTokens"))
+                usage["output_tokens"] += _safe_int(usage_data.get("outputTokens"))
+                usage["reasoning_tokens"] += _safe_int(usage_data.get("reasoningTokens"))
+                usage["total_tokens"] += _safe_int(usage_data.get("totalTokens"))
         elif event.get("type") == "tool/call":
             name = data.get("name")
             if name in ("web_search", "web_fetch"):
@@ -278,17 +285,12 @@ async def _guarded_run(
             "DeepSeek Harness is temporarily unavailable (circuit open). Please retry shortly."
         )
     try:
-        result = await worker.run(content, on_notification=on_notification)
+        return await worker.run(content, on_notification=on_notification)
     except asyncio.CancelledError:
         raise
-    except Exception:
-        breaker.record_failure()
-        raise
-    breaker.record_success()
-    return result
 
 
-from .breaker import CircuitOpenError  # noqa: E402
+TRUNCATION_FINISH_REASONS = {"max-tokens", "max_tokens", "length"}
 
 
 async def run_travel_turn(
@@ -311,46 +313,66 @@ async def run_travel_turn(
     # 于是「本轮再错一次」就直接终态 failed —— 实测里 92 条远端任务只有 1 条成功，
     # 而其中不少是「路书已完整生成，却因为一个元数据字段的格式问题被整条丢弃」。
     problem: str | None = None
-    payload: Any = None
     result: Any = None
-    envelope: TravelEnvelope | None = None
+    previous_had_payload = False
 
-    for attempt in range(3):  # 1 次首发 + 2 次纠正
-        try:
-            result = await _guarded_run(
-                worker,
-                dated_message if attempt == 0 else _correction_message(problem or ""),
-                watch,
-            )
-            payload = _extract_json_object(result.final_response)
-            envelope = TravelEnvelope.from_payload(payload)
-            break
-        except (TravelOutputError, ValueError) as exc:
-            problem = str(exc)
-            if attempt == 2:
-                # 最后一轮仍不合规：把模型原文落日志（排查要用第一手信息），
-                # 再尽力保住已经产出的路书，而不是整条丢弃。
-                _log_failed_output(result, problem)
-                envelope = _salvage_envelope(payload, problem)
-                if envelope is None:
-                    raise
+    try:
+        for attempt in range(3):  # 1 次首发 + 2 次纠正
+            # Reset per attempt: salvage must only ever rescue THIS round's payload.
+            payload: Any = None
+            try:
+                result = await _guarded_run(
+                    worker,
+                    dated_message
+                    if attempt == 0
+                    else _correction_message(
+                        problem or "",
+                        message,
+                        had_payload=previous_had_payload,
+                    ),
+                    watch,
+                )
+                payload = _extract_json_object(result.final_response)
+                envelope = TravelEnvelope.from_payload(payload)
                 break
+            except (TravelOutputError, ValueError) as exc:
+                problem = str(exc)
+                previous_had_payload = payload is not None
+                if attempt == 2:
+                    # 最后一轮仍不合规：把模型原文落日志（排查要用第一手信息），
+                    # 再尽力保住本轮已经产出的路书，而不是整条丢弃。
+                    _log_failed_output(result, problem)
+                    envelope = _salvage_envelope(payload, problem, round_no=attempt + 1)
+                    if envelope is None:
+                        raise
+                    break
+        else:  # pragma: no cover - loop always breaks or raises
+            raise TravelOutputError("travel turn ended without an envelope")
 
-    assert envelope is not None  # 循环内必然 break 或 raise
+        assert envelope is not None
 
-    if getattr(result, "finish_reason", None) == "max-tokens":
-        envelope.warnings.append("The final response hit the token limit and may be truncated.")
-    if not _web_search_available():
-        # 联网核验实际不可用 → 产出的可信度必须如实标注。
-        # 之前这里没有任何标记，于是「已核验」这类结论会随分享链接公开出去。
-        envelope.warnings.append(
-            "Web research/verification was NOT performed in this session: "
-            "opening hours, tickets, reservation requirements, seasonal closures and "
-            "transport connections have not been verified."
-        )
-    envelope.usage = usage
-    envelope.warnings = _warnings_for_response(envelope)
-    return envelope
+        if getattr(result, "finish_reason", None) in TRUNCATION_FINISH_REASONS:
+            envelope.warnings.append(
+                "本次输出达到长度上限，行程末尾可能被截断"
+                "（The final response hit the token limit and may be truncated.）。"
+            )
+        if not _web_search_available():
+            # 联网核验实际不可用 → 产出的可信度必须如实标注。
+            envelope.warnings.append(WEB_SEARCH_UNAVAILABLE_WARNING)
+        envelope.usage = usage
+        envelope.warnings = _warnings_for_response(envelope)
+    except CircuitOpenError:
+        raise
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # 熔断按「一次 API 请求 = 一次失败」计数，避免单次请求 3 轮重试
+        # 就把全局熔断打开 60 秒。
+        breaker.record_failure()
+        raise
+    else:
+        breaker.record_success()
+        return envelope
 
 
 def phase_literal(phase: str) -> TravelPhase:
