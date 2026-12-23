@@ -172,7 +172,7 @@ if [[ -z "${DEEPSEEK_API_KEY:-}" ]]; then
   echo "ERROR: 未找到 DEEPSEEK_API_KEY，请通过环境变量提供或写入 .env" >&2
   exit 1
 fi
-DEEPSEEK_BASE_URL="${DEEPSEEK_BASE_URL:-${OLD_BASE:-https://api.siliconflow.cn/v1}}"
+DEEPSEEK_BASE_URL="${DEEPSEEK_BASE_URL:-${OLD_BASE:-https://api.deepseek.com}}"
 # 模型 ID 与端点必须成对：按端点域名派生默认模型，避免「SiliconFlow 端点 + 官方模型 ID」。
 case "$DEEPSEEK_BASE_URL" in
   *siliconflow*) DERIVED_MODEL="deepseek-ai/DeepSeek-V4-Flash" ;;
