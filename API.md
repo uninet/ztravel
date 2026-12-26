@@ -38,7 +38,8 @@ GET /authz
 
 - 首次使用某个 `session_id` 时把该会话绑定到该归属；其他归属再用同一 `session_id` 返回 `403`；
 - `/v1/sessions*` 带该头时只返回/允许操作本归属的会话，越权读取或删除按不存在处理（`404`）；
-- 服务端开启 `DSH_SESSION_OWNER_REQUIRED=true` 时，历史接口不带该头返回 `403`。
+- 异步任务查询/取消（`/v1/travel-itinerary/tasks/{task_id}`）同样按归属隔离：越权按不存在处理（`404`），任务失败时 `error` 为通用错误文案，不含内部异常原文；
+- 服务端开启 `DSH_SESSION_OWNER_REQUIRED=true` 时，历史接口与异步任务接口不带该头返回 `403`。
 
 ### 会话
 
