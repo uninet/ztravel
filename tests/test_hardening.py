@@ -135,3 +135,347 @@ def test_history_requires_owner_when_configured(client):
         headers={**auth_headers(), "X-Session-Owner": "alice"},
     )
     assert with_owner.status_code == 200
+
+
+def _wait_for_task(client, task_id, headers=None):
+    import time
+
+    deadline = time.time() + 8.0
+    payload = None
+    while time.time() < deadline:
+        response = client.get(
+            f"/v1/travel-itinerary/tasks/{task_id}",
+            headers=headers or auth_headers(),
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        if payload["status"] in ("completed", "failed", "cancelled"):
+            return payload
+        time.sleep(0.05)
+    raise AssertionError(f"task did not finish: {payload}")
+
+
+def test_async_task_is_scoped_to_owner(client):
+    session_id = str(uuid.uuid4())
+    alice = {**auth_headers(), "X-Session-Owner": "alice"}
+    bob = {**auth_headers(), "X-Session-Owner": "bob"}
+    client.manager.next_response = travel_payload()
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=alice,
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert submit.status_code == 200
+    task_id = submit.json()["task_id"]
+
+    # Another owner must not read or cancel someone else's task.
+    assert client.get(
+        f"/v1/travel-itinerary/tasks/{task_id}", headers=bob
+    ).status_code == 404
+    assert client.post(
+        f"/v1/travel-itinerary/tasks/{task_id}/cancel", headers=bob
+    ).status_code == 404
+
+    payload = _wait_for_task(client, task_id, headers=alice)
+    assert payload["status"] == "completed"
+
+
+def test_async_task_requires_owner_when_configured(client):
+    client.manager.settings.session_owner_required = True
+    session_id = str(uuid.uuid4())
+    alice = {**auth_headers(), "X-Session-Owner": "alice"}
+    client.manager.next_response = travel_payload()
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=alice,
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert submit.status_code == 200
+    task_id = submit.json()["task_id"]
+
+    assert client.get(
+        f"/v1/travel-itinerary/tasks/{task_id}", headers=auth_headers()
+    ).status_code == 403
+    assert client.post(
+        f"/v1/travel-itinerary/tasks/{task_id}/cancel", headers=auth_headers()
+    ).status_code == 403
+
+    payload = _wait_for_task(client, task_id, headers=alice)
+    assert payload["status"] == "completed"
+
+
+def test_async_task_error_does_not_leak_internal_text(client):
+    client.manager.next_response = RuntimeError(
+        "connect to http://10.0.0.5:8080 failed at /opt/secret/app.py"
+    )
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "想去京都"},
+    )
+    assert submit.status_code == 200
+    payload = _wait_for_task(client, submit.json()["task_id"])
+    assert payload["status"] == "failed"
+    assert payload["error"] == "DeepSeek Harness request failed"
+    dumped = json.dumps(payload, ensure_ascii=False)
+    assert "/opt/secret" not in dumped
+    assert "10.0.0.5" not in dumped
+
+
+def test_async_task_invalid_output_error_is_generic(client):
+    client.manager.next_response = ["not json", "still not json", "never json"]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "想去京都", "roadbook_format": "json"},
+    )
+    assert submit.status_code == 200
+    payload = _wait_for_task(client, submit.json()["task_id"])
+    assert payload["status"] == "failed"
+    assert payload["error"] == "Travel planner returned an invalid API envelope"
+
+
+def test_rate_limit_key_canonicalizes_token_spelling(client, monkeypatch):
+    from app.services import ratelimit
+
+    limited = client.manager.settings.model_copy(update={
+        "rate_limit_enabled": True,
+        "rate_limit_per_minute": 1,
+    })
+    monkeypatch.setattr(ratelimit, "get_settings", lambda: limited)
+    session_id = str(uuid.uuid4())
+    client.manager.next_response = travel_payload()
+    first = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert first.status_code == 200
+    # Same credential with a different header spelling must share the bucket.
+    variant = client.post(
+        "/v1/travel-itinerary/turns",
+        headers={"Authorization": "Bearer  test-token"},
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert variant.status_code == 429
+
+
+def test_rate_limit_key_canonicalizes_session_id(client, monkeypatch):
+    from app.services import ratelimit
+
+    limited = client.manager.settings.model_copy(update={
+        "rate_limit_enabled": True,
+        "rate_limit_per_minute": 1,
+    })
+    monkeypatch.setattr(ratelimit, "get_settings", lambda: limited)
+    session_id = str(uuid.uuid4())
+    client.manager.next_response = travel_payload()
+    first = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert first.status_code == 200
+    # Uppercase spelling of the same UUID is still the same session bucket.
+    variant = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id.upper()},
+    )
+    assert variant.status_code == 429
+
+
+def test_delete_foreign_owned_session_is_404(client):
+    from app.services.session_store import claim_session_owner
+    from .test_session_history import write_session
+
+    session_id = str(uuid.uuid4())
+    settings = client.manager.settings
+    write_session(settings.dsh_home, session_id, [
+        {"type": "session", "id": session_id, "createdAt": 1792145015425},
+    ])
+    claim_session_owner(settings, "travel", session_id, "alice")
+
+    response = client.delete(
+        f"/v1/sessions/travel/{session_id}",
+        headers={**auth_headers(), "X-Session-Owner": "bob"},
+    )
+    assert response.status_code == 404
+    # Alice's session is untouched.
+    history = client.get(
+        f"/v1/sessions/travel/{session_id}/history",
+        headers={**auth_headers(), "X-Session-Owner": "alice"},
+    )
+    assert history.status_code == 200
+
+
+def _wait_for_task(client, task_id, headers=None):
+    import time
+
+    deadline = time.time() + 8.0
+    payload = None
+    while time.time() < deadline:
+        response = client.get(
+            f"/v1/travel-itinerary/tasks/{task_id}",
+            headers=headers or auth_headers(),
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        if payload["status"] in ("completed", "failed", "cancelled"):
+            return payload
+        time.sleep(0.05)
+    raise AssertionError(f"task did not finish: {payload}")
+
+
+def test_async_task_is_scoped_to_owner(client):
+    session_id = str(uuid.uuid4())
+    alice = {**auth_headers(), "X-Session-Owner": "alice"}
+    bob = {**auth_headers(), "X-Session-Owner": "bob"}
+    client.manager.next_response = travel_payload()
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=alice,
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert submit.status_code == 200
+    task_id = submit.json()["task_id"]
+
+    # Another owner must not read or cancel someone else's task.
+    assert client.get(
+        f"/v1/travel-itinerary/tasks/{task_id}", headers=bob
+    ).status_code == 404
+    assert client.post(
+        f"/v1/travel-itinerary/tasks/{task_id}/cancel", headers=bob
+    ).status_code == 404
+
+    payload = _wait_for_task(client, task_id, headers=alice)
+    assert payload["status"] == "completed"
+
+
+def test_async_task_requires_owner_when_configured(client):
+    client.manager.settings.session_owner_required = True
+    session_id = str(uuid.uuid4())
+    alice = {**auth_headers(), "X-Session-Owner": "alice"}
+    client.manager.next_response = travel_payload()
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=alice,
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert submit.status_code == 200
+    task_id = submit.json()["task_id"]
+
+    assert client.get(
+        f"/v1/travel-itinerary/tasks/{task_id}", headers=auth_headers()
+    ).status_code == 403
+    assert client.post(
+        f"/v1/travel-itinerary/tasks/{task_id}/cancel", headers=auth_headers()
+    ).status_code == 403
+
+    payload = _wait_for_task(client, task_id, headers=alice)
+    assert payload["status"] == "completed"
+
+
+def test_async_task_error_does_not_leak_internal_text(client):
+    client.manager.next_response = RuntimeError(
+        "connect to http://10.0.0.5:8080 failed at /opt/secret/app.py"
+    )
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "想去京都"},
+    )
+    assert submit.status_code == 200
+    payload = _wait_for_task(client, submit.json()["task_id"])
+    assert payload["status"] == "failed"
+    assert payload["error"] == "DeepSeek Harness request failed"
+    dumped = json.dumps(payload, ensure_ascii=False)
+    assert "/opt/secret" not in dumped
+    assert "10.0.0.5" not in dumped
+
+
+def test_async_task_invalid_output_error_is_generic(client):
+    client.manager.next_response = ["not json", "still not json", "never json"]
+    submit = client.post(
+        "/v1/travel-itinerary/turns/async",
+        headers=auth_headers(),
+        json={"message": "想去京都", "roadbook_format": "json"},
+    )
+    assert submit.status_code == 200
+    payload = _wait_for_task(client, submit.json()["task_id"])
+    assert payload["status"] == "failed"
+    assert payload["error"] == "Travel planner returned an invalid API envelope"
+
+
+def test_rate_limit_key_canonicalizes_token_spelling(client, monkeypatch):
+    from app.services import ratelimit
+
+    limited = client.manager.settings.model_copy(update={
+        "rate_limit_enabled": True,
+        "rate_limit_per_minute": 1,
+    })
+    monkeypatch.setattr(ratelimit, "get_settings", lambda: limited)
+    session_id = str(uuid.uuid4())
+    client.manager.next_response = travel_payload()
+    first = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert first.status_code == 200
+    # Same credential with a different header spelling must share the bucket.
+    variant = client.post(
+        "/v1/travel-itinerary/turns",
+        headers={"Authorization": "Bearer  test-token"},
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert variant.status_code == 429
+
+
+def test_rate_limit_key_canonicalizes_session_id(client, monkeypatch):
+    from app.services import ratelimit
+
+    limited = client.manager.settings.model_copy(update={
+        "rate_limit_enabled": True,
+        "rate_limit_per_minute": 1,
+    })
+    monkeypatch.setattr(ratelimit, "get_settings", lambda: limited)
+    session_id = str(uuid.uuid4())
+    client.manager.next_response = travel_payload()
+    first = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id},
+    )
+    assert first.status_code == 200
+    # Uppercase spelling of the same UUID is still the same session bucket.
+    variant = client.post(
+        "/v1/travel-itinerary/turns",
+        headers=auth_headers(),
+        json={"message": "想去京都", "session_id": session_id.upper()},
+    )
+    assert variant.status_code == 429
+
+
+def test_delete_foreign_owned_session_is_404(client):
+    from app.services.session_store import claim_session_owner
+    from .test_session_history import write_session
+
+    session_id = str(uuid.uuid4())
+    settings = client.manager.settings
+    write_session(settings.dsh_home, session_id, [
+        {"type": "session", "id": session_id, "createdAt": 1792145015425},
+    ])
+    claim_session_owner(settings, "travel", session_id, "alice")
+
+    response = client.delete(
+        f"/v1/sessions/travel/{session_id}",
+        headers={**auth_headers(), "X-Session-Owner": "bob"},
+    )
+    assert response.status_code == 404
+    # Alice's session is untouched.
+    history = client.get(
+        f"/v1/sessions/travel/{session_id}/history",
+        headers={**auth_headers(), "X-Session-Owner": "alice"},
+    )
+    assert history.status_code == 200

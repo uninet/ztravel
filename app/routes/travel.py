@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from ..config import Settings
 from ..deps import (
+    current_settings,
     normalized_session_id,
     require_api_token,
     runtime_manager,
@@ -16,8 +19,8 @@ from ..schemas.travel import TravelTurnRequest, TravelTurnResponse
 from ..services import guardrails, metrics
 from ..services.breaker import CircuitOpenError
 from ..services.ratelimit import get_limiter
-from ..services.session_store import claim_session_owner
-from ..services.tasks import get_task_manager
+from ..services.session_store import claim_session_owner, session_owner_of
+from ..services.tasks import TaskRecord, get_task_manager
 from ..services.travel_agent import TravelOutputError, phase_literal, run_travel_turn
 from ..services.usage import record_turn_usage
 
@@ -35,12 +38,22 @@ def _rate_limit(request: Request, session_id: str | None = None) -> None:
     """
     limiter = get_limiter()
     authorization = request.headers.get("authorization", "")
-    if authorization:
-        token_key = hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:16]
+    # Hash the canonical credential (same normalization require_api_token uses)
+    # so header spelling variants of the same token share one bucket.
+    token = authorization.removeprefix("Bearer ").strip()
+    if token:
+        token_key = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
     else:
         token_key = "anonymous"
     host = request.client.host if request.client else "unknown"
-    scope = (session_id or "-")[:64]
+    scope = "-"
+    if session_id:
+        try:
+            # Canonical UUID so uppercase/braced spellings of one session
+            # cannot mint fresh buckets.
+            scope = str(uuid.UUID(session_id))
+        except (ValueError, AttributeError, TypeError):
+            scope = session_id[:64]
     key = f"{token_key}:{host}:{scope}"
     if not limiter.allow(key):
         metrics.rate_limited_total.inc()
@@ -48,6 +61,36 @@ def _rate_limit(request: Request, session_id: str | None = None) -> None:
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="请求过于频繁，请稍后重试",
             headers={"Retry-After": "60"},
+        )
+
+
+def _ensure_owner_header(settings: Settings, owner: str | None) -> None:
+    if settings.session_owner_required and owner is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="X-Session-Owner is required",
+        )
+
+
+def _authorize_task(settings: Settings, record: TaskRecord, owner: str | None) -> None:
+    """Enforce task ownership the same way history endpoints do.
+
+    A task inherits the owner bound to its session on first use; in a
+    multi-tenant deployment (DSH_SESSION_OWNER_REQUIRED=true) the header is
+    mandatory and a different owner sees the task as not found.
+    """
+    _ensure_owner_header(settings, owner)
+    if owner is None:
+        return
+    bound = (
+        session_owner_of(settings, "travel", record.session_id)
+        if record.session_id
+        else None
+    )
+    if bound != owner:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found",
         )
 
 
@@ -234,13 +277,19 @@ async def create_async_travel_turn(
     holder: dict[str, str | None] = {"task_id": None}
 
     async def job(on_notification) -> dict[str, object]:
-        response = await _execute_turn(
-            manager,
-            session_id,
-            request,
-            on_notification,
-            task_id=holder["task_id"],
-        )
+        try:
+            response = await _execute_turn(
+                manager,
+                session_id,
+                request,
+                on_notification,
+                task_id=holder["task_id"],
+            )
+        except Exception as exc:
+            # Poll responses expose record.error; never surface raw exception
+            # text (paths, upstream endpoints) - map it exactly like the sync
+            # route does for HTTP error details.
+            raise RuntimeError(str(_http_error(exc).detail)) from exc
         return response.model_dump(exclude_none=True)
 
     try:
@@ -263,10 +312,14 @@ async def create_async_travel_turn(
 async def get_async_turn(
     task_id: str,
     manager: RuntimeManager = Depends(runtime_manager),
+    settings: Settings = Depends(current_settings),
+    owner: str | None = Depends(session_owner),
 ):
+    _ensure_owner_header(settings, owner)
     record = get_task_manager(manager.settings).get(task_id)
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    _authorize_task(settings, record, owner)
     return record.public()
 
 
@@ -274,8 +327,16 @@ async def get_async_turn(
 async def cancel_async_turn(
     task_id: str,
     manager: RuntimeManager = Depends(runtime_manager),
+    settings: Settings = Depends(current_settings),
+    owner: str | None = Depends(session_owner),
 ):
     task_manager = get_task_manager(manager.settings)
+    _ensure_owner_header(settings, owner)
+    existing = task_manager.get(task_id)
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    # Authorize before cancel() mutates the record.
+    _authorize_task(settings, existing, owner)
     record = task_manager.cancel(task_id)
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
